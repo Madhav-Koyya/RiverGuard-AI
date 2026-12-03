@@ -16,7 +16,10 @@ import type {
 } from '../types';
 
 export const API_BASE_URL =
-  import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000';
+  import.meta.env.VITE_API_BASE_URL ||
+  (import.meta.env.DEV ? 'http://localhost:8000' : '');
+
+export const IS_API_CONFIGURED = Boolean(API_BASE_URL);
 
 let authToken: string | null = null;
 
@@ -25,6 +28,11 @@ export function setAuthToken(token: string | null) {
 }
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
+  if (!API_BASE_URL) {
+    throw new Error(
+      'FastAPI backend is not configured for this static GitHub Pages deployment. Set VITE_API_BASE_URL or run the backend locally.'
+    );
+  }
   const res = await fetch(`${API_BASE_URL}${path}`, {
     ...options,
     headers: {
@@ -258,5 +266,7 @@ export const api = {
     ),
 
   getIncidentPdfUrl: (eventId?: string) =>
-    `${API_BASE_URL}/api/reports/incident-pdf${eventId ? `?event_id=${encodeURIComponent(eventId)}` : ''}`,
+    API_BASE_URL
+      ? `${API_BASE_URL}/api/reports/incident-pdf${eventId ? `?event_id=${encodeURIComponent(eventId)}` : ''}`
+      : '#',
 };

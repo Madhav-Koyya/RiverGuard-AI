@@ -1,3 +1,4 @@
+import { demoFallback } from './demoFallback';
 import type {
   AIExplanationResponse,
   AlertItem,
@@ -70,45 +71,72 @@ export const api = {
     }>('/api/health'),
 
   getStations: (riverId?: string) =>
-    request<Station[]>(
-      `/api/stations${riverId ? `?river_id=${encodeURIComponent(riverId)}` : ''}`
-    ),
+    !IS_API_CONFIGURED
+      ? Promise.resolve(demoFallback.getStations(riverId))
+      : request<Station[]>(
+          `/api/stations${riverId ? `?river_id=${encodeURIComponent(riverId)}` : ''}`
+        ),
   getTowns: (riverId?: string) =>
-    request<Town[]>(
-      `/api/towns${riverId ? `?river_id=${encodeURIComponent(riverId)}` : ''}`
-    ),
+    !IS_API_CONFIGURED
+      ? Promise.resolve(demoFallback.getTowns(riverId))
+      : request<Town[]>(
+          `/api/towns${riverId ? `?river_id=${encodeURIComponent(riverId)}` : ''}`
+        ),
   getLatestReadings: (riverId?: string) =>
-    request<SensorReading[]>(
-      `/api/readings/latest${riverId ? `?river_id=${encodeURIComponent(riverId)}` : ''}`
-    ),
+    !IS_API_CONFIGURED
+      ? Promise.resolve(
+          demoFallback
+            .getStations(riverId)
+            .map((s) => s.latest_reading)
+            .filter((r): r is SensorReading => Boolean(r))
+        )
+      : request<SensorReading[]>(
+          `/api/readings/latest${riverId ? `?river_id=${encodeURIComponent(riverId)}` : ''}`
+        ),
   getStationHistory: (stationId: string, limit = 25) =>
-    request<SensorReading[]>(`/api/readings/history/${stationId}?limit=${limit}`),
+    !IS_API_CONFIGURED
+      ? Promise.resolve(demoFallback.getStationHistory(stationId))
+      : request<SensorReading[]>(`/api/readings/history/${stationId}?limit=${limit}`),
 
   getSimulationState: (riverId = 'demo-aurelia') =>
-    request<SimulationState>(`/api/simulation/state?river_id=${encodeURIComponent(riverId)}`),
+    !IS_API_CONFIGURED
+      ? Promise.resolve(demoFallback.getSimulationState(riverId))
+      : request<SimulationState>(`/api/simulation/state?river_id=${encodeURIComponent(riverId)}`),
   controlSimulation: (
     action: 'start' | 'pause' | 'reset' | 'step',
     seed = 42,
     riverId = 'demo-aurelia'
   ) =>
-    request<SimulationState>('/api/simulation/control', {
-      method: 'POST',
-      body: JSON.stringify({ action, seed, river_id: riverId }),
-    }),
+    !IS_API_CONFIGURED
+      ? Promise.resolve(demoFallback.controlSimulation(action, riverId))
+      : request<SimulationState>('/api/simulation/control', {
+          method: 'POST',
+          body: JSON.stringify({ action, seed, river_id: riverId }),
+        }),
   triggerPollutionEvent: (payload: {
     origin_station_id: string;
     event_type: string;
     severity: string;
     description?: string;
   }) =>
-    request<PollutionEvent>('/api/simulation/pollution-event', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
+    !IS_API_CONFIGURED
+      ? Promise.resolve(
+          demoFallback.triggerPollutionEvent(
+            payload.origin_station_id,
+            payload.event_type,
+            payload.severity
+          )
+        )
+      : request<PollutionEvent>('/api/simulation/pollution-event', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        }),
   getEvents: (riverId?: string) =>
-    request<PollutionEvent[]>(
-      `/api/simulation/events${riverId ? `?river_id=${encodeURIComponent(riverId)}` : ''}`
-    ),
+    !IS_API_CONFIGURED
+      ? Promise.resolve(demoFallback.getSimulationState(riverId).active_events)
+      : request<PollutionEvent[]>(
+          `/api/simulation/events${riverId ? `?river_id=${encodeURIComponent(riverId)}` : ''}`
+        ),
   resolveEvent: (eventId: string) =>
     request<PollutionEvent>(`/api/simulation/events/${eventId}/resolve`, {
       method: 'POST',
@@ -146,6 +174,9 @@ export const api = {
     rainfall_mm_hr?: number;
     dam_release_m3_s?: number;
   }) => {
+    if (!IS_API_CONFIGURED) {
+      return Promise.resolve(demoFallback.getDownstreamPrediction(params));
+    }
     const search = new URLSearchParams();
     if (params?.river_id) search.set('river_id', params.river_id);
     if (params?.origin_station_id) search.set('origin_station_id', params.origin_station_id);
@@ -157,9 +188,15 @@ export const api = {
   },
 
   getAIExplanation: (riverId = 'demo-aurelia') =>
-    request<AIExplanationResponse>(`/api/ai/explain?river_id=${encodeURIComponent(riverId)}`),
+    !IS_API_CONFIGURED
+      ? Promise.resolve(demoFallback.getAIExplanation(riverId))
+      : request<AIExplanationResponse>(`/api/ai/explain?river_id=${encodeURIComponent(riverId)}`),
 
   getAlerts: (status?: string, riverId?: string) => {
+    if (!IS_API_CONFIGURED) {
+      const list = demoFallback.getAlerts(riverId);
+      return Promise.resolve(status ? list.filter((a) => a.status === status) : list);
+    }
     const search = new URLSearchParams();
     if (status) search.set('status', status);
     if (riverId) search.set('river_id', riverId);
@@ -218,6 +255,22 @@ export const api = {
     plume_only?: boolean | null;
     status_filter?: string;
   }) => {
+    if (!IS_API_CONFIGURED) {
+      let rows = demoFallback.getSatelliteObservations();
+      if (params?.plume_only === true) rows = rows.filter((r) => r.plume_detected);
+      if (params?.plume_only === false) rows = rows.filter((r) => !r.plume_detected);
+      if (params?.status_filter) rows = rows.filter((r) => r.status === params.status_filter);
+      if (params?.search) {
+        const term = params.search.trim().toLowerCase();
+        rows = rows.filter(
+          (r) =>
+            r.region_name.toLowerCase().includes(term) ||
+            r.id.toLowerCase().includes(term) ||
+            r.notes.toLowerCase().includes(term)
+        );
+      }
+      return Promise.resolve(rows);
+    }
     const search = new URLSearchParams();
     if (params?.search) search.set('search', params.search);
     if (params?.plume_only === true) search.set('plume_only', 'true');

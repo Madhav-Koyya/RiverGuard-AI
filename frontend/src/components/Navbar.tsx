@@ -13,6 +13,7 @@ interface NavbarProps {
   currentUser: AuthUser | null;
   onAccountChange: (userId: string) => void;
   backendConnected: boolean;
+  isStaticDemo?: boolean;
   activeAlertCount: number;
 }
 
@@ -21,13 +22,14 @@ export function Navbar({
   currentUser,
   onAccountChange,
   backendConnected,
+  isStaticDemo = false,
   activeAlertCount,
 }: NavbarProps) {
   const location = useLocation();
 
   const navItems = [
-    { path: '/', label: 'Dashboard', icon: LayoutDashboard },
-    { path: '/overview', label: 'Overview', icon: Waves },
+    { path: '/', label: 'Overview', icon: Waves },
+    { path: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { path: '/downstream', label: 'Downstream AI', icon: BrainCircuit },
     { path: '/authority', label: 'Authority', icon: ShieldAlert },
   ];
@@ -54,7 +56,7 @@ export function Navbar({
             const Icon = item.icon;
             const active =
               item.path === '/'
-                ? location.pathname === '/' || location.pathname === '/dashboard'
+                ? location.pathname === '/' || location.pathname === '/overview'
                 : location.pathname === item.path;
             return (
               <Link
@@ -81,15 +83,29 @@ export function Navbar({
         <div className="flex items-center gap-3">
           <div
             className="flex items-center gap-1.5 text-xs text-slate-400"
-            title={backendConnected ? 'Backend API Connected' : 'Backend API Offline'}
+            title={
+              backendConnected
+                ? 'Backend API Connected'
+                : isStaticDemo
+                ? 'Static Demo Mode (Backend not connected)'
+                : 'Backend API Offline'
+            }
           >
             <span
               className={`h-2 w-2 rounded-full ${
-                backendConnected ? 'bg-emerald-400' : 'bg-red-500'
+                backendConnected
+                  ? 'bg-emerald-400'
+                  : isStaticDemo
+                  ? 'bg-amber-400'
+                  : 'bg-red-500'
               }`}
             />
             <span className="hidden md:inline">
-              {backendConnected ? 'System Online' : 'Offline'}
+              {backendConnected
+                ? 'System Online'
+                : isStaticDemo
+                ? 'Demo Mode'
+                : 'Offline'}
             </span>
           </div>
 

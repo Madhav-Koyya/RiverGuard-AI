@@ -19,7 +19,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { api } from '../services/api';
+import { api, IS_API_CONFIGURED } from '../services/api';
 import { INDIAN_RIVERS, type RiverDefinition } from '../data/indianRivers';
 import { RiverMapView } from '../components/RiverMapView';
 import type {
@@ -158,7 +158,9 @@ export function DownstreamAIPage() {
 
   useEffect(() => {
     loadRiverData(selectedRiverId);
-    runMLCheck();
+    if (IS_API_CONFIGURED) {
+      runMLCheck();
+    }
   }, [selectedRiverId]);
 
   const syntheticEvents = useMemo(
@@ -613,6 +615,11 @@ export function DownstreamAIPage() {
             <h2 className="text-sm font-semibold text-white">
               Test AI Sensor Models Directly
             </h2>
+            {!IS_API_CONFIGURED && (
+              <span className="text-[11px] text-amber-300">
+                (Requires connected FastAPI backend)
+              </span>
+            )}
           </div>
           <button
             onClick={runMLCheck}

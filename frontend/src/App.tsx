@@ -71,14 +71,12 @@ export function App() {
             currentUser={currentUser}
             onAccountChange={switchAccount}
             backendConnected={backendConnected}
+            isStaticDemo={!IS_API_CONFIGURED}
             activeAlertCount={activeAlertCount}
           />
           <main className="flex-1">
             <Routes>
-              <Route
-                path="/"
-                element={<DashboardPage onDataRefresh={checkStatus} />}
-              />
+              <Route path="/" element={<LandingPage />} />
               <Route
                 path="/dashboard"
                 element={<DashboardPage onDataRefresh={checkStatus} />}

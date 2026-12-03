@@ -14,7 +14,7 @@ import {
   Users,
   Waves,
 } from 'lucide-react';
-import { api } from '../services/api';
+import { api, IS_API_CONFIGURED } from '../services/api';
 import type {
   AlertItem,
   AuthUser,
@@ -252,15 +252,22 @@ export function AuthorityPage({
           </p>
         </div>
 
-        <a
-          href={api.getIncidentPdfUrl()}
-          target="_blank"
-          rel="noreferrer"
-          className="inline-flex items-center gap-2 rounded-lg bg-cyan-500/15 border border-cyan-500/40 px-4 py-2 text-xs font-semibold text-cyan-300 hover:bg-cyan-500/25"
-        >
-          <FileDown className="h-4 w-4" />
-          Download Latest PDF Report
-        </a>
+        {IS_API_CONFIGURED ? (
+          <a
+            href={api.getIncidentPdfUrl()}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-2 rounded-lg bg-cyan-500/15 border border-cyan-500/40 px-4 py-2 text-xs font-semibold text-cyan-300 hover:bg-cyan-500/25"
+          >
+            <FileDown className="h-4 w-4" />
+            Download Latest PDF Report
+          </a>
+        ) : (
+          <span className="inline-flex items-center gap-2 rounded-lg border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs text-slate-400">
+            <Lock className="h-3.5 w-3.5" />
+            PDF Export &amp; RBAC Writes Require Backend
+          </span>
+        )}
       </div>
 
       {error && (

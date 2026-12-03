@@ -18,7 +18,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { api } from '../services/api';
+import { api, IS_API_CONFIGURED } from '../services/api';
 import type {
   AIExplanationResponse,
   AlertItem,
@@ -531,15 +531,22 @@ export function DashboardPage({ onDataRefresh }: { onDataRefresh?: () => void })
                     </div>
                   )}
                 <div className="pt-1">
-                  <a
-                    href={api.getIncidentPdfUrl(simState?.active_events[0]?.id)}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1.5 text-[11px] font-medium text-cyan-300 hover:underline"
-                  >
-                    <FileDown className="h-3.5 w-3.5" />
-                    Export Incident PDF
-                  </a>
+                  {IS_API_CONFIGURED ? (
+                    <a
+                      href={api.getIncidentPdfUrl(simState?.active_events[0]?.id)}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1.5 text-[11px] font-medium text-cyan-300 hover:underline"
+                    >
+                      <FileDown className="h-3.5 w-3.5" />
+                      Export Incident PDF
+                    </a>
+                  ) : (
+                    <span className="inline-flex items-center gap-1.5 text-[11px] text-slate-400">
+                      <FileDown className="h-3.5 w-3.5" />
+                      PDF export requires FastAPI backend
+                    </span>
+                  )}
                 </div>
               </div>
             ) : (

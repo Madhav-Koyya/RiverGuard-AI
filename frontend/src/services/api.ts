@@ -2,6 +2,8 @@ import type {
   AIExplanationResponse,
   AlertItem,
   AnomalyCheckResponse,
+  AuthUser,
+  BackendRole,
   DownstreamPredictionResponse,
   LabUploadResponse,
   PollutionEvent,
@@ -16,6 +18,12 @@ import type {
 export const API_BASE_URL =
   import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000';
 
+let authToken: string | null = null;
+
+export function setAuthToken(token: string | null) {
+  authToken = token;
+}
+
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE_URL}${path}`, {
     ...options,
@@ -23,6 +31,7 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
       ...(options?.body instanceof FormData
         ? {}
         : { 'Content-Type': 'application/json' }),
+      ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
       ...(options?.headers || {}),
     },
   });
@@ -54,17 +63,31 @@ export const api = {
       mode: string;
     }>('/api/health'),
 
-  getStations: () => request<Station[]>('/api/stations'),
-  getTowns: () => request<Town[]>('/api/towns'),
-  getLatestReadings: () => request<SensorReading[]>('/api/readings/latest'),
+  getStations: (riverId?: string) =>
+    request<Station[]>(
+      `/api/stations${riverId ? `?river_id=${encodeURIComponent(riverId)}` : ''}`
+    ),
+  getTowns: (riverId?: string) =>
+    request<Town[]>(
+      `/api/towns${riverId ? `?river_id=${encodeURIComponent(riverId)}` : ''}`
+    ),
+  getLatestReadings: (riverId?: string) =>
+    request<SensorReading[]>(
+      `/api/readings/latest${riverId ? `?river_id=${encodeURIComponent(riverId)}` : ''}`
+    ),
   getStationHistory: (stationId: string, limit = 25) =>
     request<SensorReading[]>(`/api/readings/history/${stationId}?limit=${limit}`),
 
-  getSimulationState: () => request<SimulationState>('/api/simulation/state'),
-  controlSimulation: (action: 'start' | 'pause' | 'reset' | 'step', seed = 42) =>
+  getSimulationState: (riverId = 'demo-aurelia') =>
+    request<SimulationState>(`/api/simulation/state?river_id=${encodeURIComponent(riverId)}`),
+  controlSimulation: (
+    action: 'start' | 'pause' | 'reset' | 'step',
+    seed = 42,
+    riverId = 'demo-aurelia'
+  ) =>
     request<SimulationState>('/api/simulation/control', {
       method: 'POST',
-      body: JSON.stringify({ action, seed }),
+      body: JSON.stringify({ action, seed, river_id: riverId }),
     }),
   triggerPollutionEvent: (payload: {
     origin_station_id: string;
@@ -76,7 +99,10 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  getEvents: () => request<PollutionEvent[]>('/api/simulation/events'),
+  getEvents: (riverId?: string) =>
+    request<PollutionEvent[]>(
+      `/api/simulation/events${riverId ? `?river_id=${encodeURIComponent(riverId)}` : ''}`
+    ),
   resolveEvent: (eventId: string) =>
     request<PollutionEvent>(`/api/simulation/events/${eventId}/resolve`, {
       method: 'POST',
@@ -108,12 +134,14 @@ export const api = {
     }),
 
   getDownstreamPrediction: (params?: {
+    river_id?: string;
     origin_station_id?: string;
     initial_concentration?: number;
     rainfall_mm_hr?: number;
     dam_release_m3_s?: number;
   }) => {
     const search = new URLSearchParams();
+    if (params?.river_id) search.set('river_id', params.river_id);
     if (params?.origin_station_id) search.set('origin_station_id', params.origin_station_id);
     if (params?.initial_concentration) search.set('initial_concentration', String(params.initial_concentration));
     if (params?.rainfall_mm_hr !== undefined) search.set('rainfall_mm_hr', String(params.rainfall_mm_hr));
@@ -122,10 +150,16 @@ export const api = {
     return request<DownstreamPredictionResponse>(`/api/ai/downstream${qs ? `?${qs}` : ''}`);
   },
 
-  getAIExplanation: () => request<AIExplanationResponse>('/api/ai/explain'),
+  getAIExplanation: (riverId = 'demo-aurelia') =>
+    request<AIExplanationResponse>(`/api/ai/explain?river_id=${encodeURIComponent(riverId)}`),
 
-  getAlerts: (status?: string) =>
-    request<AlertItem[]>(`/api/alerts${status ? `?status=${encodeURIComponent(status)}` : ''}`),
+  getAlerts: (status?: string, riverId?: string) => {
+    const search = new URLSearchParams();
+    if (status) search.set('status', status);
+    if (riverId) search.set('river_id', riverId);
+    const qs = search.toString();
+    return request<AlertItem[]>(`/api/alerts${qs ? `?${qs}` : ''}`);
+  },
   updateAlertStatus: (alertId: string, status: 'New' | 'Acknowledged' | 'Resolved', acknowledgedBy = 'Monitoring Officer') =>
     request<AlertItem>(`/api/alerts/${alertId}`, {
       method: 'PATCH',
@@ -160,20 +194,68 @@ export const api = {
       body: form,
     });
   },
-  getSatelliteObservations: () =>
-    request<SatelliteObservation[]>('/api/environment/satellite'),
+  getAccounts: () => request<AuthUser[]>('/api/auth/accounts'),
+  createSession: (userId: string) =>
+    request<{ token: string; user: AuthUser }>('/api/auth/session', {
+      method: 'POST',
+      body: JSON.stringify({ user_id: userId }),
+    }),
+  getUsers: () => request<AuthUser[]>('/api/auth/users'),
+  updateUserRole: (userId: string, role: BackendRole, teamId?: string | null) =>
+    request<AuthUser>(`/api/auth/users/${encodeURIComponent(userId)}/role`, {
+      method: 'PATCH',
+      body: JSON.stringify({ role, team_id: teamId }),
+    }),
+
+  getSatelliteObservations: (params?: {
+    search?: string;
+    plume_only?: boolean | null;
+    status_filter?: string;
+  }) => {
+    const search = new URLSearchParams();
+    if (params?.search) search.set('search', params.search);
+    if (params?.plume_only === true) search.set('plume_only', 'true');
+    if (params?.plume_only === false) search.set('plume_only', 'false');
+    if (params?.status_filter) search.set('status_filter', params.status_filter);
+    const qs = search.toString();
+    return request<SatelliteObservation[]>(`/api/environment/satellite${qs ? `?${qs}` : ''}`);
+  },
   addSatelliteObservation: (payload: {
     region_name: string;
     chlorophyll_index: number;
     turbidity_index: number;
     surface_temp_c: number;
     plume_detected: boolean;
+    plume_details?: string;
+    status?: 'Under Review' | 'Verified' | 'Flagged';
     notes?: string;
   }) =>
     request<SatelliteObservation>('/api/environment/satellite', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  updateSatelliteObservation: (
+    obsId: string,
+    payload: Partial<{
+      region_name: string;
+      chlorophyll_index: number;
+      turbidity_index: number;
+      surface_temp_c: number;
+      plume_detected: boolean;
+      plume_details: string;
+      status: 'Under Review' | 'Verified' | 'Flagged';
+      notes: string;
+    }>
+  ) =>
+    request<SatelliteObservation>(`/api/environment/satellite/${encodeURIComponent(obsId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  deleteSatelliteObservation: (obsId: string) =>
+    request<{ deleted: boolean; id: string }>(
+      `/api/environment/satellite/${encodeURIComponent(obsId)}`,
+      { method: 'DELETE' }
+    ),
 
   getIncidentPdfUrl: (eventId?: string) =>
     `${API_BASE_URL}/api/reports/incident-pdf${eventId ? `?event_id=${encodeURIComponent(eventId)}` : ''}`,

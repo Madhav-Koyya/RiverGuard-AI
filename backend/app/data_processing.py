@@ -32,8 +32,7 @@ def process_lab_csv(db: Session, csv_bytes: bytes) -> Dict:
         raise ValueError(f"Missing required CSV columns: {', '.join(sorted(missing))}")
 
     valid_stations = {s.id: s for s in db.query(Station).all()}
-    sim_state = db.query(SimulationState).filter(SimulationState.id == 1).first()
-    current_tick = sim_state.current_tick if sim_state else 0
+    sim_states = {ss.river_id: ss for ss in db.query(SimulationState).all()}
 
     accepted: List[SensorReading] = []
     errors: List[str] = []
@@ -44,6 +43,9 @@ def process_lab_csv(db: Session, csv_bytes: bytes) -> Dict:
         if station_id not in valid_stations:
             errors.append(f"Row {row_idx}: Unknown station_id '{station_id}'.")
             continue
+        station_obj = valid_stations[station_id]
+        ss = sim_states.get(station_obj.river_id)
+        current_tick = ss.current_tick if ss else 0
 
         try:
             do = float(row["dissolved_oxygen"])

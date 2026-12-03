@@ -28,6 +28,8 @@ class StationOut(BaseModel):
     longitude: float
     downstream_order: int
     river_km: float
+    river_id: str = "demo-aurelia"
+    river_name: str = "Aurelia River (Simulated Demo)"
     status: str
     is_demo: bool
     latest_reading: Optional[SensorReadingOut] = None
@@ -43,8 +45,14 @@ class TownOut(BaseModel):
     intake_latitude: float
     intake_longitude: float
     river_km: float
+    river_id: str = "demo-aurelia"
+    river_name: str = "Aurelia River (Simulated Demo)"
     population: int
     risk_level: str
+    risk_reason: str = ""
+    data_status: str = "simulated_live"
+    governing_station_id: Optional[str] = None
+    last_reading_at: Optional[datetime] = None
 
     model_config = {"from_attributes": True}
 
@@ -52,10 +60,12 @@ class TownOut(BaseModel):
 class SimulationControlRequest(BaseModel):
     action: str = Field(..., pattern="^(start|pause|reset|step)$")
     seed: Optional[int] = 42
+    river_id: Optional[str] = "demo-aurelia"
 
 
 class PollutionEventRequest(BaseModel):
     origin_station_id: str = Field(..., description="Station ID where pollution originates, e.g. ST-03")
+    river_id: Optional[str] = None
     event_type: str = Field(
         default="chemical_spill",
         pattern="^(chemical_spill|sewage_overflow|agricultural_runoff|thermal_discharge)$",
@@ -66,6 +76,7 @@ class PollutionEventRequest(BaseModel):
 
 class PollutionEventOut(BaseModel):
     id: str
+    river_id: str = "demo-aurelia"
     origin_station_id: str
     event_type: str
     severity: str
@@ -79,6 +90,7 @@ class PollutionEventOut(BaseModel):
 
 
 class SimulationStateOut(BaseModel):
+    river_id: str = "demo-aurelia"
     is_running: bool
     current_tick: int
     seed: int
@@ -159,6 +171,7 @@ class DownstreamPredictionResponse(BaseModel):
 
 class AlertOut(BaseModel):
     id: str
+    river_id: str = "demo-aurelia"
     event_id: Optional[str]
     pollution_source: str
     detection_time: datetime
@@ -190,13 +203,50 @@ class DamReleaseInputRequest(BaseModel):
     notes: Optional[str] = ""
 
 
+class UserAccountOut(BaseModel):
+    id: str
+    username: str
+    display_name: str
+    role: str
+    team_id: Optional[str] = None
+
+    model_config = {"from_attributes": True}
+
+
+class SessionRequest(BaseModel):
+    user_id: str
+
+
+class SessionResponse(BaseModel):
+    token: str
+    user: UserAccountOut
+
+
+class UserRoleUpdateRequest(BaseModel):
+    role: str = Field(..., pattern="^(public_viewer|satellite_team|monitoring_officer|admin)$")
+    team_id: Optional[str] = None
+
+
 class SatelliteObservationCreate(BaseModel):
     region_name: str = Field(..., min_length=2, max_length=100)
     chlorophyll_index: float = Field(..., ge=0.0, le=100.0)
     turbidity_index: float = Field(..., ge=0.0, le=200.0)
     surface_temp_c: float = Field(..., ge=0.0, le=45.0)
     plume_detected: bool = False
+    plume_details: Optional[str] = ""
+    status: str = Field(default="Under Review", pattern="^(Under Review|Verified|Flagged)$")
     notes: Optional[str] = ""
+
+
+class SatelliteObservationUpdate(BaseModel):
+    region_name: Optional[str] = Field(default=None, min_length=2, max_length=100)
+    chlorophyll_index: Optional[float] = Field(default=None, ge=0.0, le=100.0)
+    turbidity_index: Optional[float] = Field(default=None, ge=0.0, le=200.0)
+    surface_temp_c: Optional[float] = Field(default=None, ge=0.0, le=45.0)
+    plume_detected: Optional[bool] = None
+    plume_details: Optional[str] = None
+    status: Optional[str] = Field(default=None, pattern="^(Under Review|Verified|Flagged)$")
+    notes: Optional[str] = None
 
 
 class SatelliteObservationOut(BaseModel):
@@ -207,8 +257,13 @@ class SatelliteObservationOut(BaseModel):
     turbidity_index: float
     surface_temp_c: float
     plume_detected: bool
+    plume_details: str = ""
+    status: str = "Under Review"
     notes: str
     source: str
+    created_by_user_id: str = "sat-alpha"
+    created_by_team: Optional[str] = "sat-alpha"
+    updated_at: Optional[datetime] = None
 
     model_config = {"from_attributes": True}
 

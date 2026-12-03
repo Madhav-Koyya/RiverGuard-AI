@@ -1,59 +1,331 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import L from 'leaflet';
 import {
-  CircleMarker,
   MapContainer,
+  Marker,
   Polyline,
   Popup,
   TileLayer,
   Tooltip,
+  useMap,
 } from 'react-leaflet';
+import {
+  AlertTriangle,
+  Compass,
+  Eye,
+  EyeOff,
+  Layers,
+  Loader2,
+  Map as MapIcon,
+  Maximize2,
+  Minimize2,
+  RefreshCw,
+  RotateCcw,
+  Satellite,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
 import type {
   DownstreamPredictionResponse,
+  PollutionEvent,
   Station,
   Town,
 } from '../types';
+import type { RiverDefinition } from '../data/indianRivers';
+
+export interface SelectedMapItem {
+  type: 'station' | 'town';
+  id: string;
+}
 
 interface RiverMapViewProps {
   stations: Station[];
   towns: Town[];
   downstream?: DownstreamPredictionResponse | null;
-  selectedStationId?: string;
+  activeEvents?: PollutionEvent[];
+  selectedRiver?: RiverDefinition | null;
+  selectedItem?: SelectedMapItem | null;
   onSelectStation?: (stationId: string) => void;
+  onSelectTown?: (townId: string) => void;
   heightClass?: string;
 }
 
-const RISK_COLORS: Record<string, string> = {
-  normal: '#10b981',   // green
-  low: '#10b981',      // green
-  moderate: '#eab308', // yellow
-  high: '#f97316',     // orange
-  critical: '#ef4444', // red
-};
+type BasemapMode = 'satellite' | 'street';
+
+const DEFAULT_CENTER: [number, number] = [29.96, 78.43];
+const DEFAULT_ZOOM = 10;
+
+const ESRI_SATELLITE_URL =
+  'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
+const ESRI_LABELS_URL =
+  'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}';
+const OSM_STREET_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+
+function MapController({
+  stations,
+  towns,
+  selectedRiver,
+  isFullscreen,
+  viewAction,
+}: {
+  stations: Station[];
+  towns: Town[];
+  selectedRiver?: RiverDefinition | null;
+  isFullscreen: boolean;
+  viewAction: { type: 'reset' | 'fit' | 'zoomIn' | 'zoomOut'; nonce: number } | null;
+}) {
+  const map = useMap();
+
+  useEffect(() => {
+    const container = map.getContainer();
+    const observer = new ResizeObserver(() => {
+      map.invalidateSize();
+    });
+    observer.observe(container);
+    const timer = setTimeout(() => map.invalidateSize(), 200);
+    return () => {
+      clearTimeout(timer);
+      observer.disconnect();
+    };
+  }, [map, isFullscreen]);
+
+  // Smoothly move & zoom map whenever the selected river changes
+  useEffect(() => {
+    if (selectedRiver && !selectedRiver.isDemo) {
+      map.flyToBounds(selectedRiver.bounds, {
+        padding: [36, 36],
+        duration: 1.1,
+      });
+    } else {
+      map.flyTo(DEFAULT_CENTER, DEFAULT_ZOOM, { duration: 1.0 });
+    }
+  }, [selectedRiver, map]);
+
+  useEffect(() => {
+    if (!viewAction) return;
+    if (viewAction.type === 'reset') {
+      if (selectedRiver && !selectedRiver.isDemo) {
+        map.flyToBounds(selectedRiver.bounds, { padding: [36, 36], duration: 0.8 });
+      } else {
+        map.setView(DEFAULT_CENTER, DEFAULT_ZOOM, { animate: true });
+      }
+    } else if (viewAction.type === 'zoomIn') {
+      map.zoomIn();
+    } else if (viewAction.type === 'zoomOut') {
+      map.zoomOut();
+    } else if (viewAction.type === 'fit') {
+      if (selectedRiver && !selectedRiver.isDemo) {
+        map.fitBounds(selectedRiver.bounds, { padding: [36, 36], animate: true });
+      } else {
+        const points: [number, number][] = [
+          ...stations.map((s) => [s.latitude, s.longitude] as [number, number]),
+          ...towns.map((t) => [t.intake_latitude, t.intake_longitude] as [number, number]),
+        ];
+        if (points.length > 0) {
+          const bounds = L.latLngBounds(points);
+          map.fitBounds(bounds, { padding: [40, 40], animate: true });
+        }
+      }
+    }
+  }, [viewAction, map, stations, towns, selectedRiver]);
+
+  return null;
+}
+
+function isValidCoordinate(lat: unknown, lng: unknown): boolean {
+  return (
+    typeof lat === 'number' &&
+    typeof lng === 'number' &&
+    Number.isFinite(lat) &&
+    Number.isFinite(lng) &&
+    lat >= -90 &&
+    lat <= 90 &&
+    lng >= -180 &&
+    lng <= 180 &&
+    !(lat === 0 && lng === 0)
+  );
+}
+
+function getStationVisual(st: Station, isIncidentOrigin: boolean) {
+  if (isIncidentOrigin || st.status === 'critical') {
+    return { color: '#ef4444', label: 'Critical / Pollution Incident' };
+  }
+  if (st.status === 'high') {
+    return { color: '#f97316', label: 'High Risk' };
+  }
+  if (!st.latest_reading || st.status === 'offline' || st.status === 'unknown') {
+    return { color: '#64748b', label: 'Offline / Unavailable' };
+  }
+  if (st.status === 'moderate' || st.latest_reading.anomaly_detected) {
+    return { color: '#eab308', label: 'Warning / Unusual Reading' };
+  }
+  return { color: '#10b981', label: 'Normal Monitoring' };
+}
+
+function formatDataSource(st: Station): string {
+  if (!st.latest_reading) return 'Unavailable';
+  if (st.latest_reading.source === 'lab_csv') return 'Historical (Lab CSV)';
+  if (st.is_demo || st.latest_reading.source === 'sensor_sim') return 'Simulated';
+  return 'Live';
+}
+
+function createStationMarkerIcon(
+  color: string,
+  isSelected: boolean,
+  isIncidentOrigin: boolean,
+  isLab: boolean,
+  dimmed: boolean
+) {
+  const size = isIncidentOrigin ? 28 : isSelected ? 22 : 18;
+  const opacity = dimmed ? 0.5 : 1;
+  const ringClass = isIncidentOrigin ? 'rg-pulse-ring' : '';
+  const border = isSelected ? '3px solid #22d3ee' : '2.5px solid #ffffff';
+  const symbol = isIncidentOrigin ? '!' : isLab ? 'L' : '';
+
+  return L.divIcon({
+    className: 'rg-station-marker',
+    iconSize: [size, size],
+    iconAnchor: [size / 2, size / 2],
+    html: `<div class="${ringClass}" style="width:${size}px;height:${size}px;border-radius:50%;background:${color};border:${border};opacity:${opacity};display:flex;align-items:center;justify-content:center;color:#ffffff;font-size:11px;font-weight:800;box-shadow:0 2px 10px rgba(0,0,0,0.75);">${symbol}</div>`,
+  });
+}
+
+function createTownMarkerIcon(
+  isAtRisk: boolean,
+  riskLevel: string,
+  isSelected: boolean,
+  arrivalLabel?: string
+) {
+  const color = isAtRisk
+    ? riskLevel === 'critical'
+      ? '#ef4444'
+      : '#f97316'
+    : '#475569';
+  const border = isSelected ? '2.5px solid #22d3ee' : '2px solid #ffffff';
+  const badgeHtml =
+    isAtRisk && arrivalLabel
+      ? `<div style="position:absolute;top:-23px;left:50%;transform:translateX(-50%);white-space:nowrap;background:rgba(15,23,42,0.95);color:#fdba74;border:1px solid #f97316;border-radius:4px;padding:1px 6px;font-size:10px;font-weight:700;box-shadow:0 2px 8px rgba(0,0,0,0.7);">${arrivalLabel}</div>`
+      : '';
+
+  return L.divIcon({
+    className: 'rg-town-marker',
+    iconSize: [22, 22],
+    iconAnchor: [11, 11],
+    html: `<div style="position:relative;width:22px;height:22px;border-radius:6px;background:${color};border:${border};display:flex;align-items:center;justify-content:center;box-shadow:0 2px 10px rgba(0,0,0,0.75);color:#fff;font-size:10px;font-weight:800;">T${badgeHtml}</div>`,
+  });
+}
+
+function createFlowArrowIcon(angleDeg: number, isAffected: boolean) {
+  const color = isAffected ? '#f87171' : '#38bdf8';
+  return L.divIcon({
+    className: 'rg-flow-arrow',
+    iconSize: [18, 18],
+    iconAnchor: [9, 9],
+    html: `<div style="transform:rotate(${angleDeg}deg);color:${color};font-size:15px;font-weight:900;text-shadow:0 1px 4px rgba(0,0,0,0.95);">➤</div>`,
+  });
+}
 
 export function RiverMapView({
   stations,
   towns,
   downstream,
-  selectedStationId,
+  activeEvents = [],
+  selectedRiver,
+  selectedItem,
   onSelectStation,
-  heightClass = 'h-[440px]',
+  onSelectTown,
+  heightClass = 'h-[440px] sm:h-[520px] lg:h-[560px]',
 }: RiverMapViewProps) {
+  const [basemap, setBasemap] = useState<BasemapMode>('satellite');
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [tilesLoading, setTilesLoading] = useState(true);
+  const [tileErrorCount, setTileErrorCount] = useState(0);
+  const [tileKey, setTileKey] = useState(0);
+  const tileLoadCountRef = useRef(0);
+
+  // Layer visibility controls (keep important layers on by default; flow arrows optional)
+  const [showStations, setShowStations] = useState(true);
+  const [showIncidents, setShowIncidents] = useState(true);
+  const [showTowns, setShowTowns] = useState(true);
+  const [showFlowArrows, setShowFlowArrows] = useState(false);
+  const [viewAction, setViewAction] = useState<{
+    type: 'reset' | 'fit' | 'zoomIn' | 'zoomOut';
+    nonce: number;
+  } | null>(null);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && isFullscreen) {
+        setIsFullscreen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isFullscreen]);
+
+  const handleBasemapChange = (mode: BasemapMode) => {
+    if (mode === basemap) return;
+    setBasemap(mode);
+    setTilesLoading(true);
+    setTileErrorCount(0);
+    tileLoadCountRef.current = 0;
+    setTileKey((k) => k + 1);
+  };
+
+  const originStationIds = useMemo(
+    () => new Set(activeEvents.filter((e) => e.active).map((e) => e.origin_station_id)),
+    [activeEvents]
+  );
+
+  const affectedStationIds = useMemo(() => {
+    if (!downstream) return new Set<string>();
+    return new Set(
+      downstream.downstream_path
+        .filter((p) => ['moderate', 'high', 'critical'].includes(p.predicted_risk))
+        .map((p) => p.station_id)
+    );
+  }, [downstream]);
+
+  const riverFilteredStations = useMemo(() => {
+    const targetRiverId = selectedRiver?.id || 'demo-aurelia';
+    return stations.filter((s) => (s.river_id || 'demo-aurelia') === targetRiverId);
+  }, [stations, selectedRiver]);
+
+  const locatedStations = useMemo(
+    () => riverFilteredStations.filter((s) => isValidCoordinate(s.latitude, s.longitude)),
+    [riverFilteredStations]
+  );
+
+  const unlocatedStations = useMemo(
+    () => riverFilteredStations.filter((s) => !isValidCoordinate(s.latitude, s.longitude)),
+    [riverFilteredStations]
+  );
+
   const riverCoords = useMemo<[number, number][]>(
-    () => stations.map((s) => [s.latitude, s.longitude]),
-    [stations]
+    () => locatedStations.map((s) => [s.latitude, s.longitude]),
+    [locatedStations]
   );
 
   const contaminatedCoords = useMemo<[number, number][]>(() => {
     if (!downstream || downstream.downstream_path.length === 0) return [];
-    const affectedIds = new Set(
-      downstream.downstream_path
-        .filter((p) => p.predicted_risk !== 'low')
-        .map((p) => p.station_id)
-    );
-    return stations
-      .filter((s) => affectedIds.has(s.id))
+    return locatedStations
+      .filter((s) => affectedStationIds.has(s.id))
       .map((s) => [s.latitude, s.longitude]);
-  }, [downstream, stations]);
+  }, [downstream, locatedStations, affectedStationIds]);
+
+  const flowArrows = useMemo(() => {
+    const arrows: { pos: [number, number]; angle: number; key: string; affected: boolean }[] = [];
+    for (let i = 0; i < locatedStations.length - 1; i += 2) {
+      const a = locatedStations[i];
+      const b = locatedStations[i + 1];
+      const lat = (a.latitude + b.latitude) / 2;
+      const lng = (a.longitude + b.longitude) / 2;
+      const angle = (Math.atan2(a.latitude - b.latitude, b.longitude - a.longitude) * 180) / Math.PI;
+      const affected = affectedStationIds.has(a.id) && affectedStationIds.has(b.id);
+      arrows.push({ pos: [lat, lng], angle, key: `${a.id}-${b.id}`, affected });
+    }
+    return arrows;
+  }, [locatedStations, affectedStationIds]);
 
   const townPredictionMap = useMemo(() => {
     const map = new Map<string, DownstreamPredictionResponse['affected_towns'][0]>();
@@ -65,167 +337,475 @@ export function RiverMapView({
     return map;
   }, [downstream]);
 
-  const center: [number, number] = [29.96, 78.43];
+  const hasTileFailure = tileErrorCount >= 6 && tileLoadCountRef.current === 0;
+  const hasActiveIncident = activeEvents.some((e) => e.active);
+
+  const wrapperClass = isFullscreen
+    ? 'fixed inset-0 z-[9999] bg-[#030712] p-4 flex flex-col gap-3'
+    : 'space-y-2.5';
 
   return (
-    <div className={`relative w-full overflow-hidden rounded-xl border border-cyan-500/20 ${heightClass}`}>
-      <MapContainer
-        center={center}
-        zoom={10}
-        scrollWheelZoom={true}
-        className="h-full w-full z-0"
+    <div className={wrapperClass}>
+      {/* Professional GIS Controls Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-900/90 px-3 py-2 text-xs">
+        {/* Basemap Switcher */}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-lg border border-slate-700 bg-slate-950/90 p-0.5">
+            <button
+              type="button"
+              onClick={() => handleBasemapChange('satellite')}
+              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-semibold transition ${
+                basemap === 'satellite'
+                  ? 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/40'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Satellite className="h-3.5 w-3.5" />
+              Satellite
+            </button>
+            <button
+              type="button"
+              onClick={() => handleBasemapChange('street')}
+              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-semibold transition ${
+                basemap === 'street'
+                  ? 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/40'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <MapIcon className="h-3.5 w-3.5" />
+              Street / Terrain
+            </button>
+          </div>
+
+          {/* Layer Visibility Controls */}
+          <div className="flex flex-wrap items-center gap-1">
+            <span className="hidden sm:inline-flex items-center gap-1 text-[11px] text-slate-400 mr-1">
+              <Layers className="h-3.5 w-3.5" /> Layers:
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowStations((v) => !v)}
+              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 font-medium transition ${
+                showStations
+                  ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200'
+                  : 'border-slate-700 bg-slate-800/60 text-slate-400'
+              }`}
+            >
+              {showStations ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+              Stations
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowIncidents((v) => !v)}
+              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 font-medium transition ${
+                showIncidents
+                  ? 'border-rose-500/40 bg-rose-500/15 text-rose-200'
+                  : 'border-slate-700 bg-slate-800/60 text-slate-400'
+              }`}
+            >
+              {showIncidents ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+              Incidents
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowTowns((v) => !v)}
+              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 font-medium transition ${
+                showTowns
+                  ? 'border-orange-500/40 bg-orange-500/15 text-orange-200'
+                  : 'border-slate-700 bg-slate-800/60 text-slate-400'
+              }`}
+            >
+              {showTowns ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+              Towns
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowFlowArrows((v) => !v)}
+              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 font-medium transition ${
+                showFlowArrows
+                  ? 'border-cyan-500/40 bg-cyan-500/15 text-cyan-200'
+                  : 'border-slate-700 bg-slate-800/60 text-slate-400'
+              }`}
+            >
+              <Compass className="h-3 w-3" />
+              Flow
+            </button>
+          </div>
+        </div>
+
+        {/* Navigation & Zoom Controls */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            title="Zoom In"
+            onClick={() => setViewAction({ type: 'zoomIn', nonce: Date.now() })}
+            className="inline-flex items-center justify-center rounded-lg border border-slate-700 bg-slate-800/80 p-1.5 text-slate-200 hover:bg-slate-700"
+          >
+            <ZoomIn className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            title="Zoom Out"
+            onClick={() => setViewAction({ type: 'zoomOut', nonce: Date.now() })}
+            className="inline-flex items-center justify-center rounded-lg border border-slate-700 bg-slate-800/80 p-1.5 text-slate-200 hover:bg-slate-700"
+          >
+            <ZoomOut className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewAction({ type: 'fit', nonce: Date.now() })}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-1 font-medium text-slate-200 hover:bg-slate-700"
+          >
+            Fit All
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewAction({ type: 'reset', nonce: Date.now() })}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-1 font-medium text-slate-200 hover:bg-slate-700"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            Reset
+          </button>
+          <button
+            type="button"
+            onClick={() => setIsFullscreen((v) => !v)}
+            className="inline-flex items-center gap-1 rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-2.5 py-1 font-semibold text-cyan-200 hover:bg-cyan-500/25"
+          >
+            {isFullscreen ? (
+              <>
+                <Minimize2 className="h-3.5 w-3.5" /> Exit Fullscreen
+              </>
+            ) : (
+              <>
+                <Maximize2 className="h-3.5 w-3.5" /> Fullscreen
+              </>
+            )}
+          </button>
+        </div>
+      </div>
+
+      {/* Map Viewport */}
+      <div
+        className={`relative w-full overflow-hidden rounded-xl border border-cyan-500/30 bg-[#0b1630] ${
+          isFullscreen ? 'flex-1 min-h-[420px]' : heightClass
+        }`}
       >
-        <TileLayer
-          attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
-          url="https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png"
-        />
-
-        {/* Base River Corridor */}
-        {riverCoords.length > 1 && (
-          <Polyline
-            positions={riverCoords}
-            pathOptions={{ color: '#0ea5e9', weight: 4, opacity: 0.55 }}
-          />
+        {tilesLoading && !hasTileFailure && (
+          <div className="pointer-events-none absolute top-3 right-3 z-[400] flex items-center gap-1.5 rounded-lg border border-cyan-500/30 bg-[#030712]/90 px-2.5 py-1 text-[11px] text-cyan-200 backdrop-blur-md">
+            <Loader2 className="h-3.5 w-3.5 animate-spin text-cyan-400" />
+            Loading {basemap === 'satellite' ? 'Satellite Imagery' : 'OpenStreetMap'}...
+          </div>
         )}
 
-        {/* Predicted Contamination Path */}
-        {contaminatedCoords.length > 1 && (
-          <Polyline
-            positions={contaminatedCoords}
-            pathOptions={{
-              color: '#f43f5e',
-              weight: 6,
-              opacity: 0.85,
-              dashArray: '10, 8',
-            }}
-          />
-        )}
-
-        {/* 12 Monitoring Stations */}
-        {stations.map((st) => {
-          const color = RISK_COLORS[st.status] || '#10b981';
-          const isSelected = st.id === selectedStationId;
-          const isAlert = st.status !== 'normal';
-
-          return (
-            <CircleMarker
-              key={st.id}
-              center={[st.latitude, st.longitude]}
-              radius={isSelected ? 10 : isAlert ? 9 : 7}
-              pathOptions={{
-                color: isSelected ? '#ffffff' : color,
-                fillColor: color,
-                fillOpacity: 0.9,
-                weight: isSelected ? 3 : 2,
+        {hasTileFailure && (
+          <div className="absolute top-3 right-3 z-[400] flex items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-950/90 px-3 py-1.5 text-[11px] text-amber-200 backdrop-blur-md">
+            <AlertTriangle className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+            <span>Map tiles failed to load — vector monitoring overlay active.</span>
+            <button
+              type="button"
+              onClick={() => {
+                setTileErrorCount(0);
+                setTilesLoading(true);
+                setTileKey((k) => k + 1);
               }}
+              className="inline-flex items-center gap-1 rounded bg-amber-500/20 px-2 py-0.5 font-semibold hover:bg-amber-500/30"
+            >
+              <RefreshCw className="h-3 w-3" /> Retry
+            </button>
+          </div>
+        )}
+
+        <MapContainer
+          center={DEFAULT_CENTER}
+          zoom={DEFAULT_ZOOM}
+          zoomControl={true}
+          scrollWheelZoom={true}
+          className="h-full w-full z-0"
+        >
+          <MapController
+            stations={stations}
+            towns={towns}
+            selectedRiver={selectedRiver}
+            isFullscreen={isFullscreen}
+            viewAction={viewAction}
+          />
+
+          {basemap === 'satellite' ? (
+            <>
+              <TileLayer
+                key={`sat-${tileKey}`}
+                attribution="Tiles &copy; Esri &mdash; Source: Esri, i-cubed, USDA, USGS, AEX, GeoEye, Getmapping, Aerogrid, IGN, IGP, UPR-EGP, and the GIS User Community"
+                url={ESRI_SATELLITE_URL}
+                maxZoom={18}
+                eventHandlers={{
+                  load: () => setTilesLoading(false),
+                  tileload: () => {
+                    tileLoadCountRef.current += 1;
+                    setTilesLoading(false);
+                  },
+                  tileerror: () => {
+                    setTileErrorCount((c) => c + 1);
+                    setTilesLoading(false);
+                  },
+                }}
+              />
+              <TileLayer
+                key={`lbl-${tileKey}`}
+                url={ESRI_LABELS_URL}
+                maxZoom={18}
+                opacity={0.9}
+              />
+            </>
+          ) : (
+            <TileLayer
+              key={`osm-${tileKey}`}
+              attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+              url={OSM_STREET_URL}
+              maxZoom={19}
               eventHandlers={{
-                click: () => onSelectStation?.(st.id),
+                load: () => setTilesLoading(false),
+                tileload: () => {
+                  tileLoadCountRef.current += 1;
+                  setTilesLoading(false);
+                },
+                tileerror: () => {
+                  setTileErrorCount((c) => c + 1);
+                  setTilesLoading(false);
+                },
               }}
-            >
-              <Tooltip direction="top" offset={[0, -6]}>
-                <span className="font-mono text-xs font-semibold">
-                  {st.id}: {st.name} ({st.status.toUpperCase()})
-                </span>
-              </Tooltip>
-              <Popup>
-                <div className="min-w-[200px] space-y-1.5 text-xs">
-                  <div className="font-bold text-cyan-300">
-                    {st.id} — {st.name}
-                  </div>
-                  <div className="text-slate-400">
-                    River Marker: km {st.river_km} | Order #{st.downstream_order}
-                  </div>
-                  {st.latest_reading ? (
-                    <div className="grid grid-cols-2 gap-1 pt-1 border-t border-slate-700">
-                      <span>DO: {st.latest_reading.dissolved_oxygen} mg/L</span>
-                      <span>Turb: {st.latest_reading.turbidity} NTU</span>
-                      <span>pH: {st.latest_reading.ph}</span>
-                      <span>Cond: {st.latest_reading.conductivity} µS/cm</span>
-                      <span className="col-span-2 font-semibold text-white pt-1">
-                        Risk: {st.latest_reading.risk_level.toUpperCase()}
-                      </span>
-                    </div>
-                  ) : (
-                    <div>No readings yet</div>
-                  )}
-                </div>
-              </Popup>
-            </CircleMarker>
-          );
-        })}
+            />
+          )}
 
-        {/* 5 Downstream Towns & Water Intakes */}
-        {towns.map((tw) => {
-          const pred = townPredictionMap.get(tw.id);
-          const risk = pred ? pred.predicted_risk : tw.risk_level;
-          const color = RISK_COLORS[risk] || '#10b981';
+          {/* Real Indian River Geometry (Natural Earth 10m) OR Simulated Demo Basin */}
+          {selectedRiver && !selectedRiver.isDemo ? (
+            selectedRiver.segments.map((seg, idx) => (
+              <Polyline
+                key={`${selectedRiver.id}-seg-${idx}`}
+                positions={seg}
+                pathOptions={{ color: '#22d3ee', weight: 3.5, opacity: 0.9 }}
+              />
+            ))
+          ) : (
+            riverCoords.length > 1 && (
+              <>
+                <Polyline
+                  positions={riverCoords}
+                  pathOptions={{ color: '#0369a1', weight: 7, opacity: 0.45 }}
+                />
+                <Polyline
+                  positions={riverCoords}
+                  pathOptions={{ color: '#22d3ee', weight: 3.5, opacity: 0.92 }}
+                />
+              </>
+            )
+          )}
 
-          return (
-            <CircleMarker
-              key={tw.id}
-              center={[tw.intake_latitude, tw.intake_longitude]}
-              radius={9}
+          {/* Affected River Stretch */}
+          {showIncidents && contaminatedCoords.length > 1 && (
+            <Polyline
+              positions={contaminatedCoords}
               pathOptions={{
-                color: '#e2e8f0',
-                fillColor: color,
-                fillOpacity: 0.85,
-                weight: 2,
-                dashArray: '3, 3',
+                color: '#ef4444',
+                weight: 6,
+                opacity: 0.95,
+                dashArray: '10, 8',
+                className: 'rg-animated-plume',
               }}
-            >
-              <Tooltip direction="bottom" offset={[0, 6]}>
-                <span className="text-xs font-semibold">
-                  Town Intake: {tw.name} ({risk.toUpperCase()})
-                </span>
-              </Tooltip>
-              <Popup>
-                <div className="min-w-[210px] space-y-1.5 text-xs">
-                  <div className="font-bold text-white">
-                    {tw.name} Water Intake ({tw.id})
-                  </div>
-                  <div className="text-slate-400">
-                    River km {tw.river_km} · Pop: {tw.population.toLocaleString()}
-                  </div>
-                  <div className="pt-1 border-t border-slate-700">
-                    <div>
-                      Exposure Risk:{' '}
-                      <span className="font-bold uppercase" style={{ color }}>
-                        {risk}
-                      </span>
+            />
+          )}
+
+          {/* Directional Flow Arrows (shown when toggled on or during active incident) */}
+          {(showFlowArrows || hasActiveIncident) &&
+            flowArrows.map((arrow) => (
+              <Marker
+                key={arrow.key}
+                position={arrow.pos}
+                icon={createFlowArrowIcon(arrow.angle, arrow.affected && showIncidents)}
+                interactive={false}
+              />
+            ))}
+
+          {/* Monitoring Stations & Pollution Incidents */}
+          {locatedStations.map((st) => {
+            const isIncidentOrigin = originStationIds.has(st.id);
+            if (isIncidentOrigin && !showIncidents) return null;
+            if (!isIncidentOrigin && !showStations) return null;
+
+            const visual = getStationVisual(st, isIncidentOrigin);
+            const isSelected = selectedItem?.type === 'station' && selectedItem.id === st.id;
+            const isLab = st.latest_reading?.source === 'lab_csv';
+            const dimmed =
+              hasActiveIncident && !isIncidentOrigin && !affectedStationIds.has(st.id);
+            const dataSourceLabel = formatDataSource(st);
+
+            return (
+              <Marker
+                key={st.id}
+                position={[st.latitude, st.longitude]}
+                zIndexOffset={isIncidentOrigin ? 500 : 250}
+                icon={createStationMarkerIcon(
+                  visual.color,
+                  isSelected,
+                  isIncidentOrigin,
+                  isLab,
+                  dimmed
+                )}
+                eventHandlers={{
+                  click: () => onSelectStation?.(st.id),
+                }}
+              >
+                <Tooltip direction="top" offset={[0, -10]}>
+                  <span className="font-mono text-xs font-semibold">
+                    {isIncidentOrigin ? '⚠ POLLUTION ORIGIN · ' : ''}
+                    {st.id}: {st.name} ({st.status.toUpperCase()})
+                  </span>
+                </Tooltip>
+                <Popup>
+                  <div className="min-w-[235px] space-y-1.5 text-xs">
+                    <div className="font-bold text-cyan-300">
+                      {st.id} — {st.name}
                     </div>
-                    {pred && (
+                    <div className="text-[11px] text-slate-300">
+                      River: {st.river_name || selectedRiver?.name || 'Aurelia River (Simulated Demo)'}
+                    </div>
+                    <div className="text-[11px] text-slate-400">
+                      Location: {st.latitude.toFixed(4)}, {st.longitude.toFixed(4)} (km {st.river_km})
+                    </div>
+                    <div className="text-[11px] text-slate-300">
+                      Status: <span className="font-semibold uppercase text-white">{st.status}</span> · Source:{' '}
+                      <span className="font-semibold text-cyan-200">{dataSourceLabel}</span>
+                    </div>
+                    {st.latest_reading ? (
                       <>
-                        <div>Est. Arrival: {pred.estimated_arrival_window}</div>
-                        <div>Peak Conc. Index: {pred.predicted_peak_concentration}</div>
+                        <div className="grid grid-cols-2 gap-1 pt-1 border-t border-slate-700 font-mono text-[11px]">
+                          <span>DO: {st.latest_reading.dissolved_oxygen} mg/L</span>
+                          <span>Turb: {st.latest_reading.turbidity} NTU</span>
+                          <span>pH: {st.latest_reading.ph}</span>
+                          <span>Temp: {st.latest_reading.temperature} °C</span>
+                          <span className="col-span-2">Cond: {st.latest_reading.conductivity} µS/cm</span>
+                        </div>
+                        <div className="text-[10px] text-slate-400 pt-0.5">
+                          Updated: {new Date(st.latest_reading.timestamp).toLocaleString()}
+                        </div>
                       </>
+                    ) : (
+                      <div className="pt-1 border-t border-slate-700 text-slate-400">
+                        No sensor readings available (Offline / Unavailable).
+                      </div>
                     )}
                   </div>
-                </div>
-              </Popup>
-            </CircleMarker>
-          );
-        })}
-      </MapContainer>
+                </Popup>
+              </Marker>
+            );
+          })}
 
-      {/* Map Legend Overlay */}
-      <div className="pointer-events-none absolute bottom-3 left-3 z-[400] rounded-lg border border-slate-700/80 bg-[#030712]/90 px-3 py-2 text-[11px] backdrop-blur-md">
-        <div className="font-semibold text-slate-300 mb-1">
-          Aurelia Basin (DEMO) · Flow → SE
+          {/* Downstream Towns & Water Intakes */}
+          {showTowns &&
+            towns
+              .filter(
+                (tw) =>
+                  (tw.river_id || 'demo-aurelia') === (selectedRiver?.id || 'demo-aurelia') &&
+                  isValidCoordinate(tw.intake_latitude, tw.intake_longitude)
+              )
+              .map((tw) => {
+                const pred = townPredictionMap.get(tw.id);
+                const risk = pred ? pred.predicted_risk : tw.risk_level;
+                const isAtRisk = ['moderate', 'high', 'critical'].includes(risk);
+                const isSelected = selectedItem?.type === 'town' && selectedItem.id === tw.id;
+
+                return (
+                  <Marker
+                    key={tw.id}
+                    position={[tw.intake_latitude, tw.intake_longitude]}
+                    zIndexOffset={150}
+                    icon={createTownMarkerIcon(
+                      isAtRisk,
+                      risk,
+                      isSelected,
+                      pred?.estimated_arrival_window
+                    )}
+                    eventHandlers={{
+                      click: () => onSelectTown?.(tw.id),
+                    }}
+                  >
+                    <Tooltip direction="bottom" offset={[0, 10]}>
+                      <span className="text-xs font-semibold">
+                        {tw.name} Intake ({risk.toUpperCase()})
+                      </span>
+                    </Tooltip>
+                    <Popup>
+                      <div className="min-w-[220px] space-y-1 text-xs">
+                        <div className="font-bold text-white">
+                          {tw.name} Water Intake ({tw.id})
+                        </div>
+                        <div className="text-slate-400">
+                          River km {tw.river_km} · Pop: {tw.population.toLocaleString()}
+                        </div>
+                        <div className="pt-1 border-t border-slate-700 space-y-0.5">
+                          <div>
+                            Risk:{' '}
+                            <span className="font-bold uppercase text-cyan-300">
+                              {risk}
+                            </span>
+                          </div>
+                          {tw.risk_reason && (
+                            <div className="text-[11px] text-slate-300">{tw.risk_reason}</div>
+                          )}
+                          {pred && <div>Est. Arrival: {pred.estimated_arrival_window}</div>}
+                        </div>
+                      </div>
+                    </Popup>
+                  </Marker>
+                );
+              })}
+        </MapContainer>
+      </div>
+
+      {/* Unlocated Stations Fallback List (never placed at invented coordinates) */}
+      {unlocatedStations.length > 0 && (
+        <div className="rounded-xl border border-slate-800 bg-slate-900/75 px-3.5 py-2.5 text-xs text-slate-300 space-y-1">
+          <div className="font-semibold text-amber-300">
+            Unlocated Monitoring Stations ({unlocatedStations.length}) — Missing Coordinates:
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {unlocatedStations.map((st) => (
+              <span
+                key={st.id}
+                className="rounded border border-slate-700 bg-slate-800/80 px-2 py-0.5 font-mono text-[11px]"
+              >
+                {st.id} — {st.name} ({st.status})
+              </span>
+            ))}
+          </div>
         </div>
-        <div className="flex flex-wrap items-center gap-3 text-slate-300">
-          <span className="flex items-center gap-1">
-            <span className="h-2.5 w-2.5 rounded-full bg-emerald-500" /> Normal
+      )}
+
+      {/* Readable Legend */}
+      <div className="rounded-xl border border-slate-800 bg-slate-900/90 px-3.5 py-2.5 text-[11px] text-slate-300 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+          <span className="flex items-center gap-1.5">
+            <span className="h-3 w-3 rounded-full bg-emerald-500 border border-white" /> Normal
           </span>
-          <span className="flex items-center gap-1">
-            <span className="h-2.5 w-2.5 rounded-full bg-yellow-500" /> Moderate
+          <span className="flex items-center gap-1.5">
+            <span className="h-3 w-3 rounded-full bg-yellow-500 border border-white" /> Warning
           </span>
-          <span className="flex items-center gap-1">
-            <span className="h-2.5 w-2.5 rounded-full bg-orange-500" /> High
+          <span className="flex items-center gap-1.5">
+            <span className="h-3 w-3 rounded-full bg-orange-500 border border-white" /> High Risk
           </span>
-          <span className="flex items-center gap-1">
-            <span className="h-2.5 w-2.5 rounded-full bg-red-500" /> Critical
+          <span className="flex items-center gap-1.5">
+            <span className="h-3 w-3 rounded-full bg-red-500 border border-white" /> Critical / Incident
+          </span>
+          <span className="flex items-center gap-1.5">
+            <span className="h-3 w-3 rounded-full bg-slate-500 border border-white" /> Offline / N/A
+          </span>
+          <span className="flex items-center gap-1.5">
+            <span className="h-3 w-3 rounded-sm bg-orange-500 border border-white" /> Town at Risk
           </span>
         </div>
+        <span className="font-mono text-[10px] text-cyan-300">
+          SIMULATED DEMO DATA · {selectedRiver ? selectedRiver.name : 'Aurelia River'} ·{' '}
+          {basemap === 'satellite' ? 'Esri World Imagery' : 'OpenStreetMap'}
+        </span>
       </div>
     </div>
   );

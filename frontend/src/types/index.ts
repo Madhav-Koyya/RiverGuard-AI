@@ -1,6 +1,20 @@
-export type RiskLevel = 'low' | 'moderate' | 'high' | 'critical';
-export type StationStatus = 'normal' | 'moderate' | 'high' | 'critical';
-export type UserRole = 'Administrator' | 'Monitoring Officer' | 'Public Viewer';
+export type RiskLevel = 'normal' | 'low' | 'moderate' | 'high' | 'critical' | 'unknown';
+export type StationStatus = 'normal' | 'low' | 'moderate' | 'high' | 'critical' | 'offline' | 'unknown';
+export type BackendRole = 'public_viewer' | 'satellite_team' | 'monitoring_officer' | 'admin';
+export type UserRole =
+  | 'Administrator'
+  | 'Satellite Team Alpha'
+  | 'Satellite Team Beta'
+  | 'Monitoring Officer'
+  | 'Public Viewer';
+
+export interface AuthUser {
+  id: string;
+  username: string;
+  display_name: string;
+  role: BackendRole;
+  team_id: string | null;
+}
 
 export interface SensorReading {
   id: number;
@@ -25,6 +39,8 @@ export interface Station {
   longitude: number;
   downstream_order: number;
   river_km: number;
+  river_id: string;
+  river_name: string;
   status: StationStatus;
   is_demo: boolean;
   latest_reading: SensorReading | null;
@@ -38,8 +54,14 @@ export interface Town {
   intake_latitude: number;
   intake_longitude: number;
   river_km: number;
+  river_id?: string;
+  river_name?: string;
   population: number;
   risk_level: RiskLevel;
+  risk_reason?: string;
+  data_status?: string;
+  governing_station_id?: string | null;
+  last_reading_at?: string | null;
 }
 
 export interface PollutionEvent {
@@ -55,6 +77,7 @@ export interface PollutionEvent {
 }
 
 export interface SimulationState {
+  river_id: string;
   is_running: boolean;
   current_tick: number;
   seed: number;
@@ -159,8 +182,13 @@ export interface SatelliteObservation {
   turbidity_index: number;
   surface_temp_c: number;
   plume_detected: boolean;
+  plume_details: string;
+  status: 'Under Review' | 'Verified' | 'Flagged';
   notes: string;
   source: string;
+  created_by_user_id: string;
+  created_by_team: string | null;
+  updated_at?: string | null;
 }
 
 export interface LabUploadResponse {

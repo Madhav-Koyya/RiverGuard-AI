@@ -4,45 +4,74 @@
 
 @layer base {
   body {
-    background-color: #030712;
-    color: #f1f5f9;
+    background-color: #060b16;
+    color: #e2e8f0;
     font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    -webkit-font-smoothing: antialiased;
   }
 }
 
-/* Glassmorphism & futuristic command centre utilities */
+/* Minimal, modern surface cards (replaces heavy glassmorphism & glows) */
 .glass-panel {
-  background: linear-gradient(145deg, rgba(15, 23, 42, 0.78), rgba(7, 13, 31, 0.88));
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
-  border: 1px solid rgba(56, 189, 248, 0.16);
-  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  background-color: #0b1222;
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
 }
 
 .glass-panel-danger {
-  background: linear-gradient(145deg, rgba(45, 10, 20, 0.82), rgba(15, 7, 18, 0.92));
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
-  border: 1px solid rgba(244, 63, 94, 0.4);
-  box-shadow: 0 0 32px rgba(244, 63, 94, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  background-color: rgba(69, 10, 10, 0.38);
+  border: 1px solid rgba(239, 68, 68, 0.38);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
 }
 
 .cyan-glow {
-  box-shadow: 0 0 24px rgba(34, 211, 238, 0.25);
+  box-shadow: none;
 }
 
-/* Custom Leaflet dark styling */
+/* Custom Leaflet GIS styling */
 .leaflet-container {
-  background: #04091a;
+  background: #0b1222;
   font-family: 'Inter', sans-serif;
+}
+
+/* Clean, readable OpenStreetMap styling */
+.osm-clean-tiles {
+  filter: contrast(1.03) saturate(0.95);
+}
+
+/* Smooth animated flow dash for active contamination stretch */
+@keyframes rgFlowDash {
+  to {
+    stroke-dashoffset: -36;
+  }
+}
+
+.rg-animated-plume {
+  animation: rgFlowDash 1.4s linear infinite;
 }
 
 .leaflet-popup-content-wrapper,
 .leaflet-popup-tip {
-  background: #0b1630 !important;
+  background: #0b1222 !important;
   color: #f1f5f9 !important;
-  border: 1px solid rgba(34, 211, 238, 0.3);
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.6) !important;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5) !important;
+}
+
+.rg-pulse-ring {
+  animation: rgPulse 2s cubic-bezier(0.24, 0, 0.38, 1) infinite;
+}
+
+@keyframes rgPulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.65);
+  }
+  70% {
+    box-shadow: 0 0 0 10px rgba(239, 68, 68, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(239, 68, 68, 0);
+  }
 }
 
 /* Respect reduced motion */
@@ -54,18 +83,18 @@
   }
 }
 
-/* Scrollbar */
+/* Minimal scrollbar */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 ::-webkit-scrollbar-track {
-  background: #030712;
+  background: #060b16;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(56, 189, 248, 0.25);
+  background: rgba(148, 163, 184, 0.22);
   border-radius: 3px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(56, 189, 248, 0.45);
+  background: rgba(148, 163, 184, 0.4);
 }

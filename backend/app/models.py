@@ -24,9 +24,11 @@ class Station(Base):
     name = Column(String, nullable=False)
     latitude = Column(Float, nullable=False)
     longitude = Column(Float, nullable=False)
-    downstream_order = Column(Integer, nullable=False, unique=True)
+    downstream_order = Column(Integer, nullable=False)
     river_km = Column(Float, nullable=False)
-    status = Column(String, default="normal")  # normal, moderate, high, critical
+    river_id = Column(String, default="demo-aurelia", nullable=False, index=True)
+    river_name = Column(String, default="Aurelia River (Simulated Demo)", nullable=False)
+    status = Column(String, default="normal")  # normal, moderate, high, critical, offline, unknown
     is_demo = Column(Boolean, default=True)
 
     readings = relationship("SensorReading", back_populates="station", cascade="all, delete-orphan")
@@ -42,8 +44,14 @@ class Town(Base):
     intake_latitude = Column(Float, nullable=False)
     intake_longitude = Column(Float, nullable=False)
     river_km = Column(Float, nullable=False)
+    river_id = Column(String, default="demo-aurelia", nullable=False, index=True)
+    river_name = Column(String, default="Aurelia River (Simulated Demo)", nullable=False)
     population = Column(Integer, nullable=False)
-    risk_level = Column(String, default="low")  # low, moderate, high, critical
+    risk_level = Column(String, default="normal")  # normal, low, moderate, high, critical, unknown
+    risk_reason = Column(Text, default="Baseline monitoring normal.")
+    data_status = Column(String, default="simulated_live")  # simulated_live, historical, missing, stale
+    governing_station_id = Column(String, nullable=True)
+    last_reading_at = Column(DateTime(timezone=True), nullable=True)
 
 
 class SensorReading(Base):
@@ -70,6 +78,7 @@ class PollutionEvent(Base):
     __tablename__ = "pollution_events"
 
     id = Column(String, primary_key=True, index=True)  # e.g., EVT-0001
+    river_id = Column(String, default="demo-aurelia", nullable=False, index=True)
     origin_station_id = Column(String, ForeignKey("stations.id"), nullable=False)
     event_type = Column(String, nullable=False)        # chemical_spill, sewage_overflow, agricultural_runoff, thermal_discharge
     severity = Column(String, nullable=False)          # moderate, high, critical
@@ -84,6 +93,7 @@ class Alert(Base):
     __tablename__ = "alerts"
 
     id = Column(String, primary_key=True, index=True)  # e.g., ALT-0001
+    river_id = Column(String, default="demo-aurelia", nullable=False, index=True)
     event_id = Column(String, ForeignKey("pollution_events.id"), nullable=True, index=True)
     pollution_source = Column(String, nullable=False)
     detection_time = Column(DateTime(timezone=True), default=utcnow)
@@ -109,6 +119,17 @@ class EnvironmentalInput(Base):
     notes = Column(String, default="")
 
 
+class UserAccount(Base):
+    __tablename__ = "users"
+
+    id = Column(String, primary_key=True, index=True)
+    username = Column(String, unique=True, nullable=False, index=True)
+    display_name = Column(String, nullable=False)
+    role = Column(String, nullable=False, default="public_viewer")  # public_viewer, satellite_team, monitoring_officer, admin
+    team_id = Column(String, nullable=True)
+    created_at = Column(DateTime(timezone=True), default=utcnow)
+
+
 class SatelliteObservation(Base):
     __tablename__ = "satellite_observations"
 
@@ -119,14 +140,20 @@ class SatelliteObservation(Base):
     turbidity_index = Column(Float, nullable=False)
     surface_temp_c = Column(Float, nullable=False)
     plume_detected = Column(Boolean, default=False)
+    plume_details = Column(Text, default="")
+    status = Column(String, default="Under Review")  # Under Review, Verified, Flagged
     notes = Column(Text, default="")
     source = Column(String, default="demo_satellite_record")
+    created_by_user_id = Column(String, default="sat-alpha", nullable=False)
+    created_by_team = Column(String, default="sat-alpha", nullable=True)
+    updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
 
 class SimulationState(Base):
     __tablename__ = "simulation_state"
 
-    id = Column(Integer, primary_key=True, default=1)
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    river_id = Column(String, default="demo-aurelia", nullable=False, unique=True, index=True)
     is_running = Column(Boolean, default=False)
     current_tick = Column(Integer, default=0)
     seed = Column(Integer, default=42)

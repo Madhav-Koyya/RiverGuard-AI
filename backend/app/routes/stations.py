@@ -1,4 +1,4 @@
-from typing import List
+from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
@@ -10,8 +10,14 @@ router = APIRouter(prefix="/api", tags=["Stations & Towns"])
 
 
 @router.get("/stations", response_model=List[StationOut])
-def get_stations(db: Session = Depends(get_db)):
-    stations = db.query(Station).order_by(Station.downstream_order).all()
+def get_stations(
+    river_id: Optional[str] = Query(default=None),
+    db: Session = Depends(get_db),
+):
+    q = db.query(Station)
+    if river_id:
+        q = q.filter(Station.river_id == river_id)
+    stations = q.order_by(Station.downstream_order).all()
     result: List[StationOut] = []
     for st in stations:
         latest = (
@@ -28,13 +34,25 @@ def get_stations(db: Session = Depends(get_db)):
 
 
 @router.get("/towns", response_model=List[TownOut])
-def get_towns(db: Session = Depends(get_db)):
-    return db.query(Town).order_by(Town.river_km).all()
+def get_towns(
+    river_id: Optional[str] = Query(default=None),
+    db: Session = Depends(get_db),
+):
+    q = db.query(Town)
+    if river_id:
+        q = q.filter(Town.river_id == river_id)
+    return q.order_by(Town.river_km).all()
 
 
 @router.get("/readings/latest", response_model=List[SensorReadingOut])
-def get_latest_readings(db: Session = Depends(get_db)):
-    stations = db.query(Station).order_by(Station.downstream_order).all()
+def get_latest_readings(
+    river_id: Optional[str] = Query(default=None),
+    db: Session = Depends(get_db),
+):
+    q = db.query(Station)
+    if river_id:
+        q = q.filter(Station.river_id == river_id)
+    stations = q.order_by(Station.downstream_order).all()
     readings: List[SensorReading] = []
     for st in stations:
         latest = (

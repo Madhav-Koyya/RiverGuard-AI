@@ -1,11 +1,10 @@
 import uuid
-from typing import Dict, List
+from typing import List, Optional
 from sqlalchemy.orm import Session
 
 from .downstream_model import predict_downstream_propagation
 from .models import Alert, PollutionEvent, SimulationState
-
-RISK_ORDER = {"low": 0, "moderate": 1, "high": 2, "critical": 3}
+from .risk_engine import RISK_ORDER
 
 RECOMMENDED_ACTIONS = {
     "moderate": "Increase intake water sampling frequency and prepare activated-carbon filtration.",
@@ -14,20 +13,22 @@ RECOMMENDED_ACTIONS = {
 }
 
 
-def evaluate_and_create_alerts(db: Session) -> List[Alert]:
+def evaluate_and_create_alerts(db: Session, river_id: Optional[str] = None) -> List[Alert]:
     """
     Checks active pollution events against downstream town exposure predictions
-    and creates deduplicated early-warning alerts for towns meeting or exceeding
-    the configured risk threshold.
+    and creates deduplicated early-warning alerts scoped by river_id.
     """
-    sim_state = db.query(SimulationState).filter(SimulationState.id == 1).first()
-    threshold_risk = sim_state.alert_threshold_risk if sim_state else "moderate"
-    threshold_val = RISK_ORDER.get(threshold_risk, 1)
+    event_q = db.query(PollutionEvent).filter(PollutionEvent.active == True)
+    if river_id:
+        event_q = event_q.filter(PollutionEvent.river_id == river_id)
+    active_events = event_q.all()
 
-    active_events = db.query(PollutionEvent).filter(PollutionEvent.active == True).all()
     created_alerts: List[Alert] = []
-
     for evt in active_events:
+        sim_state = db.query(SimulationState).filter(SimulationState.river_id == evt.river_id).first()
+        threshold_risk = sim_state.alert_threshold_risk if sim_state else "moderate"
+        threshold_val = RISK_ORDER.get(threshold_risk, 2)
+
         prediction = predict_downstream_propagation(
             db=db,
             origin_station_id=evt.origin_station_id,
@@ -40,7 +41,6 @@ def evaluate_and_create_alerts(db: Session) -> List[Alert]:
             if RISK_ORDER.get(town_risk, 0) < threshold_val:
                 continue
 
-            # Deduplicate: avoid creating duplicate alert for same event + town
             existing = (
                 db.query(Alert)
                 .filter(
@@ -55,6 +55,7 @@ def evaluate_and_create_alerts(db: Session) -> List[Alert]:
 
             alert = Alert(
                 id=f"ALT-{uuid.uuid4().hex[:6].upper()}",
+                river_id=evt.river_id,
                 event_id=evt.id,
                 pollution_source=f"{evt.origin_station_id} ({evt.event_type.replace('_', ' ').title()})",
                 affected_town_id=town_pred["town_id"],

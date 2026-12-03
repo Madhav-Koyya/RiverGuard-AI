@@ -17,14 +17,14 @@ def test_end_to_end_backend():
         assert data["status"] == "ok"
         assert data["ml_models_ready"] is True
 
-        # 2. Stations & Towns
-        r_st = client.get("/api/stations")
+        # 2. Stations & Towns (Aurelia demo basin)
+        r_st = client.get("/api/stations?river_id=demo-aurelia")
         assert r_st.status_code == 200
         stations = r_st.json()
         assert len(stations) == 12
         assert stations[0]["latest_reading"] is not None
 
-        r_tw = client.get("/api/towns")
+        r_tw = client.get("/api/towns?river_id=demo-aurelia")
         assert r_tw.status_code == 200
         assert len(r_tw.json()) == 5
 
@@ -77,20 +77,26 @@ def test_end_to_end_backend():
         assert len(alerts) > 0
         first_alert_id = alerts[0]["id"]
 
+        # Authenticate as admin for protected write endpoints
+        r_sess = client.post("/api/auth/session", json={"user_id": "admin-1"})
+        assert r_sess.status_code == 200
+        admin_headers = {"Authorization": f"Bearer {r_sess.json()['token']}"}
+
         # Acknowledge alert
         r_ack = client.patch(
             f"/api/alerts/{first_alert_id}",
             json={"status": "Acknowledged", "acknowledged_by": "Chief Officer"},
+            headers=admin_headers,
         )
         assert r_ack.status_code == 200
         assert r_ack.json()["status"] == "Acknowledged"
 
         # 7. Environmental inputs (rainfall & dam release & satellite)
-        r_rain = client.post("/api/environment/rainfall", json={"rainfall_mm_hr": 25.0})
+        r_rain = client.post("/api/environment/rainfall", json={"rainfall_mm_hr": 25.0}, headers=admin_headers)
         assert r_rain.status_code == 200
         assert r_rain.json()["rainfall_mm_hr"] == 25.0
 
-        r_dam = client.post("/api/environment/dam-release", json={"dam_release_m3_s": 120.0})
+        r_dam = client.post("/api/environment/dam-release", json={"dam_release_m3_s": 120.0}, headers=admin_headers)
         assert r_dam.status_code == 200
         assert r_dam.json()["dam_release_m3_s"] == 120.0
 
@@ -104,8 +110,11 @@ def test_end_to_end_backend():
                 "plume_detected": True,
                 "notes": "Test satellite pass",
             },
+            headers=admin_headers,
         )
         assert r_sat.status_code == 200
+        created_sat_id = r_sat.json()["id"]
+        client.delete(f"/api/environment/satellite/{created_sat_id}", headers=admin_headers)
 
         # 8. Lab CSV Upload
         csv_content = (
@@ -115,6 +124,7 @@ def test_end_to_end_backend():
         r_csv = client.post(
             "/api/environment/lab-upload",
             files={"file": ("lab_test.csv", io.BytesIO(csv_content.encode("utf-8")), "text/csv")},
+            headers=admin_headers,
         )
         assert r_csv.status_code == 200
         assert r_csv.json()["accepted_rows"] == 1

@@ -40,7 +40,7 @@ class RiverMLEngine:
         self.scaler = StandardScaler()
         self.isolation_forest = IsolationForest(
             n_estimators=150,
-            contamination=0.03,
+            contamination=0.01,
             random_state=seed,
         )
         self.risk_classifier = RandomForestClassifier(
@@ -54,10 +54,10 @@ class RiverMLEngine:
 
     def _generate_normal_samples(self, n: int, rng: np.random.Generator) -> np.ndarray:
         do = rng.normal(8.4, 0.55, n).clip(6.8, 10.2)
-        turb = rng.normal(4.8, 1.8, n).clip(1.0, 11.5)
-        ph = rng.normal(7.35, 0.25, n).clip(6.6, 8.2)
-        temp = rng.normal(19.5, 1.8, n).clip(14.0, 24.5)
-        cond = rng.normal(265.0, 42.0, n).clip(150.0, 410.0)
+        turb = rng.normal(5.5, 2.0, n).clip(1.0, 11.5)
+        ph = rng.normal(7.4, 0.25, n).clip(6.6, 8.2)
+        temp = rng.normal(20.8, 2.4, n).clip(14.0, 26.5)
+        cond = rng.normal(275.0, 52.0, n).clip(150.0, 410.0)
         return np.column_stack([do, turb, ph, temp, cond])
 
     def _generate_labelled_risk_dataset(self, rng: np.random.Generator) -> Tuple[np.ndarray, np.ndarray]:
@@ -250,6 +250,45 @@ class RiverMLEngine:
             "explanation": explanation,
             "evaluation_metrics": self.eval_metrics,
         }
+
+    def evaluate_batch(self, rows: List[Tuple[float, float, float, float, float]]) -> List[Dict]:
+        """Vectorized batch anomaly + risk inference using the trained models."""
+        if not rows:
+            return []
+        X = np.array(rows, dtype=float)
+        X_scaled = self.scaler.transform(X)
+        anom_preds = self.isolation_forest.predict(X_scaled)
+        raw_scores = self.isolation_forest.decision_function(X_scaled)
+        risk_probs = self.risk_classifier.predict_proba(X)
+
+        results: List[Dict] = []
+        for idx, (do, turb, ph, temp, cond) in enumerate(rows):
+            anomaly_score = round(float(np.clip(0.5 - raw_scores[idx], 0.0, 1.0)), 4)
+            out_of_range = 0
+            for val, (low, high, _) in zip(
+                (do, turb, ph, temp, cond),
+                (
+                    NORMAL_BOUNDS["dissolved_oxygen"],
+                    NORMAL_BOUNDS["turbidity"],
+                    NORMAL_BOUNDS["ph"],
+                    NORMAL_BOUNDS["temperature"],
+                    NORMAL_BOUNDS["conductivity"],
+                ),
+            ):
+                if val < low or val > high:
+                    out_of_range += 1
+            is_anom = int(anom_preds[idx]) == -1 or out_of_range >= 2
+            if is_anom and anomaly_score < 0.55 and out_of_range >= 2:
+                anomaly_score = round(max(anomaly_score, 0.62), 4)
+            pred_idx = int(np.argmax(risk_probs[idx]))
+            results.append(
+                {
+                    "is_anomaly": bool(is_anom),
+                    "anomaly_score": anomaly_score,
+                    "risk_level": RISK_LABELS[pred_idx],
+                }
+            )
+        return results
 
 
 ml_engine = RiverMLEngine(seed=42)

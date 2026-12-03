@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta, timezone
 import math
 import uuid
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 import numpy as np
 from sqlalchemy.orm import Session
 
@@ -16,8 +16,10 @@ from .models import (
     Town,
 )
 from .ml_engine import ml_engine
+from .risk_engine import compute_flow_velocity_m_s, recalculate_all_town_risks
+from .river_datasets import INDIAN_RIVER_DATASETS
 
-# Fictional demo river basin: Aurelia River Valley (geographically consistent demo coordinates)
+# Fictional demo river basin: Aurelia River Valley (preserved intact)
 DEMO_STATIONS = [
     {"id": "ST-01", "name": "Headwaters Alpine Gauge", "lat": 30.145, "lng": 78.120, "order": 1, "km": 0.0},
     {"id": "ST-02", "name": "Pinecrest Gorge Station", "lat": 30.118, "lng": 78.175, "order": 2, "km": 8.5},
@@ -86,6 +88,8 @@ DEMO_TOWNS = [
     },
 ]
 
+DEFAULT_BASELINE = {"do": 8.5, "turb": 4.2, "ph": 7.35, "temp": 18.5, "cond": 240.0, "rain": 2.0, "dam": 45.0}
+
 EVENT_PROFILES = {
     "chemical_spill": {
         "do_delta": -4.2,
@@ -132,57 +136,59 @@ SEVERITY_MULTIPLIER = {
 }
 
 
-def compute_flow_velocity_m_s(rainfall_mm_hr: float, dam_release_m3_s: float) -> float:
-    """
-    Physically interpretable simplified velocity formula (m/s):
-    Base velocity 0.70 m/s + contribution from dam release + rainfall runoff.
-    """
-    dam_factor = (dam_release_m3_s / 45.0) * 0.35
-    rain_factor = min(rainfall_mm_hr * 0.012, 0.85)
-    return round(max(0.35, min(2.8, 0.50 + dam_factor + rain_factor)), 3)
+def _river_seed_offset(river_id: str) -> int:
+    return sum((i + 1) * ord(ch) for i, ch in enumerate(river_id)) % 997
 
 
-def _generate_station_reading(
+def _get_river_baseline(river_id: str) -> Dict[str, float]:
+    if river_id in INDIAN_RIVER_DATASETS:
+        return INDIAN_RIVER_DATASETS[river_id]["baseline"]
+    return DEFAULT_BASELINE
+
+
+def _compute_raw_station_values(
     station: Station,
     tick: int,
     sim_state: SimulationState,
     active_events: List[PollutionEvent],
     station_map: Dict[str, Station],
-    timestamp: Optional[datetime] = None,
-) -> SensorReading:
-    rng = np.random.default_rng(sim_state.seed * 1000 + tick * 31 + station.downstream_order * 7)
+    river_span_km: float,
+) -> Tuple[float, float, float, float, float]:
+    offset = _river_seed_offset(station.river_id)
+    rng = np.random.default_rng(
+        sim_state.seed * 1000 + offset * 17 + tick * 31 + station.downstream_order * 7
+    )
+    base = _get_river_baseline(station.river_id)
 
-    # Normal baseline with subtle diurnal / spatial variation
-    rain_turb_boost = sim_state.rainfall_mm_hr * 0.65
+    rain_turb_boost = sim_state.rainfall_mm_hr * 0.45
     rain_do_boost = min(sim_state.rainfall_mm_hr * 0.03, 0.4)
 
-    do = float(8.5 - station.downstream_order * 0.05 + rain_do_boost + rng.normal(0, 0.18))
-    turb = float(4.2 + station.downstream_order * 0.22 + rain_turb_boost + rng.normal(0, 0.7))
-    ph = float(7.35 + rng.normal(0, 0.08))
-    temp = float(18.5 + station.downstream_order * 0.25 + rng.normal(0, 0.35))
-    cond = float(240.0 + station.downstream_order * 8.0 + rng.normal(0, 12.0))
+    do = float(base["do"] - station.downstream_order * 0.06 + rain_do_boost + rng.normal(0, 0.18))
+    turb = float(base["turb"] + station.downstream_order * 0.25 + rain_turb_boost + rng.normal(0, 0.65))
+    ph = float(base["ph"] + rng.normal(0, 0.08))
+    temp = float(base["temp"] + station.downstream_order * 0.22 + rng.normal(0, 0.35))
+    cond = float(base["cond"] + station.downstream_order * 9.0 + rng.normal(0, 12.0))
 
-    # Apply downstream propagation from any active pollution events
-    # Each simulation tick represents 1.0 simulated hour
     velocity_m_s = compute_flow_velocity_m_s(sim_state.rainfall_mm_hr, sim_state.dam_release_m3_s)
     velocity_km_hr = velocity_m_s * 3.6
+    # Scale simulated tick hours to the river's span so multi-hundred-km rivers visibly propagate
+    hours_per_tick = max(1.0, river_span_km / 110.0)
+    dilution_k = 1.35 / max(river_span_km, 100.0)
 
     for evt in active_events:
         origin_station = station_map.get(evt.origin_station_id)
-        if not origin_station:
-            continue
-        if station.river_km < origin_station.river_km:
+        if not origin_station or station.river_km < origin_station.river_km:
             continue
 
         dist_km = station.river_km - origin_station.river_km
-        elapsed_hours = max(0, tick - evt.started_tick)
+        elapsed_hours = max(0.0, (tick - evt.started_tick) * hours_per_tick)
         travel_hours = dist_km / max(velocity_km_hr, 0.5)
+        plume_width = 3.5 * hours_per_tick
 
-        # Plume pulse width ~ 3.5 hours with longitudinal dispersion & dilution
         time_diff = elapsed_hours - travel_hours
-        if -0.5 <= time_diff <= 4.5:
-            pulse = math.exp(-((time_diff - 1.0) ** 2) / 2.6)
-            dilution = math.exp(-0.011 * dist_km)
+        if -0.5 * hours_per_tick <= time_diff <= 4.5 * hours_per_tick:
+            pulse = math.exp(-((time_diff - hours_per_tick) ** 2) / (2.6 * hours_per_tick * hours_per_tick))
+            dilution = math.exp(-dilution_k * dist_km)
             sev_mult = SEVERITY_MULTIPLIER.get(evt.severity, 1.0)
             impact = pulse * dilution * sev_mult
 
@@ -198,29 +204,19 @@ def _generate_station_reading(
     ph = round(max(2.5, min(12.0, ph)), 2)
     temp = round(max(5.0, min(42.0, temp)), 2)
     cond = round(max(50.0, min(3000.0, cond)), 1)
-
-    anomaly_res = ml_engine.detect_anomaly(do, turb, ph, temp, cond, station.id)
-    risk_res = ml_engine.classify_risk(do, turb, ph, temp, cond)
-
-    return SensorReading(
-        station_id=station.id,
-        timestamp=timestamp or datetime.now(timezone.utc),
-        dissolved_oxygen=do,
-        turbidity=turb,
-        ph=ph,
-        temperature=temp,
-        conductivity=cond,
-        source="sensor_sim",
-        anomaly_detected=anomaly_res["is_anomaly"],
-        anomaly_score=anomaly_res["anomaly_score"],
-        risk_level=risk_res["risk_level"],
-        simulation_tick=tick,
-    )
+    return do, turb, ph, temp, cond
 
 
-def initialize_demo_data(db: Session) -> None:
-    if db.query(Station).count() == 0:
-        for s in DEMO_STATIONS:
+def _seed_river_stations_and_readings(
+    db: Session,
+    river_id: str,
+    river_name: str,
+    station_defs: List[Dict],
+    town_defs: List[Dict],
+    baseline: Dict[str, float],
+) -> None:
+    if db.query(Station).filter(Station.river_id == river_id).count() == 0:
+        for s in station_defs:
             db.add(
                 Station(
                     id=s["id"],
@@ -229,14 +225,16 @@ def initialize_demo_data(db: Session) -> None:
                     longitude=s["lng"],
                     downstream_order=s["order"],
                     river_km=s["km"],
+                    river_id=river_id,
+                    river_name=river_name,
                     status="normal",
                     is_demo=True,
                 )
             )
         db.commit()
 
-    if db.query(Town).count() == 0:
-        for t in DEMO_TOWNS:
+    if db.query(Town).filter(Town.river_id == river_id).count() == 0:
+        for t in town_defs:
             db.add(
                 Town(
                     id=t["id"],
@@ -246,25 +244,102 @@ def initialize_demo_data(db: Session) -> None:
                     intake_latitude=t["intake_lat"],
                     intake_longitude=t["intake_lng"],
                     river_km=t["km"],
+                    river_id=river_id,
+                    river_name=river_name,
                     population=t["population"],
-                    risk_level="low",
+                    risk_level="normal",
                 )
             )
         db.commit()
 
-    sim_state = db.query(SimulationState).filter(SimulationState.id == 1).first()
+    sim_state = db.query(SimulationState).filter(SimulationState.river_id == river_id).first()
     if not sim_state:
         sim_state = SimulationState(
-            id=1,
+            river_id=river_id,
             is_running=False,
             current_tick=0,
             seed=42,
-            rainfall_mm_hr=2.0,
-            dam_release_m3_s=45.0,
+            rainfall_mm_hr=baseline["rain"],
+            dam_release_m3_s=baseline["dam"],
             alert_threshold_risk="moderate",
         )
         db.add(sim_state)
         db.commit()
+        db.refresh(sim_state)
+
+    stations = (
+        db.query(Station)
+        .filter(Station.river_id == river_id)
+        .order_by(Station.downstream_order)
+        .all()
+    )
+    station_ids = [s.id for s in stations]
+    existing_readings = (
+        db.query(SensorReading).filter(SensorReading.station_id.in_(station_ids)).count()
+        if station_ids
+        else 0
+    )
+
+    if existing_readings == 0 and stations:
+        station_map = {s.id: s for s in stations}
+        river_span_km = max((s.river_km for s in stations), default=110.0)
+        now = datetime.now(timezone.utc)
+
+        raw_vectors: List[Tuple[float, float, float, float, float]] = []
+        meta: List[Tuple[Station, int, datetime]] = []
+        for tick in range(1, 9):
+            ts = now - timedelta(hours=(8 - tick))
+            for st in stations:
+                vec = _compute_raw_station_values(st, tick, sim_state, [], station_map, river_span_km)
+                raw_vectors.append(vec)
+                meta.append((st, tick, ts))
+
+        ml_results = ml_engine.evaluate_batch(raw_vectors)
+        for (st, tick, ts), (do, turb, ph, temp, cond), ml_res in zip(meta, raw_vectors, ml_results):
+            db.add(
+                SensorReading(
+                    station_id=st.id,
+                    timestamp=ts,
+                    dissolved_oxygen=do,
+                    turbidity=turb,
+                    ph=ph,
+                    temperature=temp,
+                    conductivity=cond,
+                    source="sensor_sim",
+                    anomaly_detected=ml_res["is_anomaly"],
+                    anomaly_score=ml_res["anomaly_score"],
+                    risk_level=ml_res["risk_level"],
+                    simulation_tick=tick,
+                )
+            )
+            if tick == 8:
+                st.status = "normal" if ml_res["risk_level"] == "low" else ml_res["risk_level"]
+
+        sim_state.current_tick = 8
+        db.commit()
+
+
+def initialize_demo_data(db: Session) -> None:
+    # 1. Preserve Aurelia River (Simulated Demo)
+    _seed_river_stations_and_readings(
+        db=db,
+        river_id="demo-aurelia",
+        river_name="Aurelia River (Simulated Demo)",
+        station_defs=DEMO_STATIONS,
+        town_defs=DEMO_TOWNS,
+        baseline=DEFAULT_BASELINE,
+    )
+
+    # 2. Seed all 8 Indian rivers idempotently
+    for rid, rdata in INDIAN_RIVER_DATASETS.items():
+        _seed_river_stations_and_readings(
+            db=db,
+            river_id=rid,
+            river_name=f"{rdata['name']} (Simulated Demo)",
+            station_defs=rdata["stations"],
+            town_defs=rdata["towns"],
+            baseline=rdata["baseline"],
+        )
 
     if db.query(EnvironmentalInput).count() == 0:
         db.add(
@@ -288,7 +363,11 @@ def initialize_demo_data(db: Session) -> None:
                 turbidity_index=5.1,
                 surface_temp_c=18.9,
                 plume_detected=False,
+                plume_details="No surface plume detected.",
+                status="Verified",
                 notes="Clear optical pass; normal reflectance.",
+                created_by_user_id="sat-alpha",
+                created_by_team="sat-alpha",
             ),
             SatelliteObservation(
                 id="SAT-002",
@@ -298,45 +377,69 @@ def initialize_demo_data(db: Session) -> None:
                 turbidity_index=8.4,
                 surface_temp_c=20.2,
                 plume_detected=False,
+                plume_details="Minor tributary sediment suspension.",
+                status="Under Review",
                 notes="Minor sediment suspension near tributary.",
+                created_by_user_id="sat-beta",
+                created_by_team="sat-beta",
             ),
         ]
         db.add_all(samples)
         db.commit()
 
-    # Seed 8 historical baseline ticks if no readings exist
-    if db.query(SensorReading).count() == 0:
-        stations = db.query(Station).order_by(Station.downstream_order).all()
-        station_map = {s.id: s for s in stations}
-        now = datetime.now(timezone.utc)
-        for tick in range(1, 9):
-            ts = now - timedelta(hours=(8 - tick))
-            for st in stations:
-                reading = _generate_station_reading(st, tick, sim_state, [], station_map, timestamp=ts)
-                db.add(reading)
-                st.status = "normal" if reading.risk_level == "low" else reading.risk_level
-        sim_state.current_tick = 8
-        db.commit()
+    recalculate_all_town_risks(db)
 
 
-def step_simulation(db: Session) -> Dict:
-    sim_state = db.query(SimulationState).filter(SimulationState.id == 1).first()
+def step_simulation(db: Session, river_id: str = "demo-aurelia") -> Dict:
+    sim_state = db.query(SimulationState).filter(SimulationState.river_id == river_id).first()
+    if not sim_state:
+        raise ValueError(f"Unknown river_id for simulation: {river_id}")
+
     sim_state.current_tick += 1
     tick = sim_state.current_tick
 
-    stations = db.query(Station).order_by(Station.downstream_order).all()
+    stations = (
+        db.query(Station)
+        .filter(Station.river_id == river_id)
+        .order_by(Station.downstream_order)
+        .all()
+    )
     station_map = {s.id: s for s in stations}
-    active_events = db.query(PollutionEvent).filter(PollutionEvent.active == True).all()
+    river_span_km = max((s.river_km for s in stations), default=110.0)
+    active_events = (
+        db.query(PollutionEvent)
+        .filter(PollutionEvent.river_id == river_id, PollutionEvent.active == True)
+        .all()
+    )
 
-    new_readings: List[SensorReading] = []
-    for st in stations:
-        reading = _generate_station_reading(st, tick, sim_state, active_events, station_map)
+    raw_vectors = [
+        _compute_raw_station_values(st, tick, sim_state, active_events, station_map, river_span_km)
+        for st in stations
+    ]
+    ml_results = ml_engine.evaluate_batch(raw_vectors)
+
+    now = datetime.now(timezone.utc)
+    for st, (do, turb, ph, temp, cond), ml_res in zip(stations, raw_vectors, ml_results):
+        reading = SensorReading(
+            station_id=st.id,
+            timestamp=now,
+            dissolved_oxygen=do,
+            turbidity=turb,
+            ph=ph,
+            temperature=temp,
+            conductivity=cond,
+            source="sensor_sim",
+            anomaly_detected=ml_res["is_anomaly"],
+            anomaly_score=ml_res["anomaly_score"],
+            risk_level=ml_res["risk_level"],
+            simulation_tick=tick,
+        )
         db.add(reading)
-        st.status = "normal" if reading.risk_level == "low" else reading.risk_level
-        new_readings.append(reading)
+        st.status = "normal" if ml_res["risk_level"] == "low" else ml_res["risk_level"]
 
     db.commit()
-    return {"tick": tick, "readings_count": len(new_readings)}
+    recalculate_all_town_risks(db, river_id=river_id)
+    return {"river_id": river_id, "tick": tick, "readings_count": len(stations)}
 
 
 def trigger_pollution_event(
@@ -346,45 +449,58 @@ def trigger_pollution_event(
     severity: str,
     description: str = "",
 ) -> PollutionEvent:
-    sim_state = db.query(SimulationState).filter(SimulationState.id == 1).first()
+    origin_station = db.query(Station).filter(Station.id == origin_station_id).first()
+    if not origin_station:
+        raise ValueError(f"Unknown station: {origin_station_id}")
+
+    river_id = origin_station.river_id
+    sim_state = db.query(SimulationState).filter(SimulationState.river_id == river_id).first()
     profile = EVENT_PROFILES.get(event_type, EVENT_PROFILES["chemical_spill"])
     sev_mult = SEVERITY_MULTIPLIER.get(severity, 1.0)
 
     event_id = f"EVT-{uuid.uuid4().hex[:6].upper()}"
     event = PollutionEvent(
         id=event_id,
+        river_id=river_id,
         origin_station_id=origin_station_id,
         event_type=event_type,
         severity=severity,
         initial_concentration=round(profile["initial_concentration"] * sev_mult, 1),
-        started_tick=sim_state.current_tick,
+        started_tick=sim_state.current_tick if sim_state else 0,
         active=True,
-        description=description or f"Simulated {profile['label']} originating at {origin_station_id}",
+        description=description or f"Simulated {profile['label']} originating at {origin_station_id} ({origin_station.river_name})",
     )
     db.add(event)
     db.commit()
     db.refresh(event)
 
-    # Immediately step once so the origin station reflects the event right away
-    step_simulation(db)
+    step_simulation(db, river_id=river_id)
     return event
 
 
-def reset_simulation(db: Session, seed: int = 42) -> None:
-    db.query(Alert).delete()
-    db.query(PollutionEvent).delete()
-    db.query(SensorReading).delete()
+def reset_simulation(db: Session, seed: int = 42, river_id: str = "demo-aurelia") -> None:
+    stations = db.query(Station).filter(Station.river_id == river_id).all()
+    station_ids = [s.id for s in stations]
+
+    db.query(Alert).filter(Alert.river_id == river_id).delete()
+    db.query(PollutionEvent).filter(PollutionEvent.river_id == river_id).delete()
+    if station_ids:
+        db.query(SensorReading).filter(SensorReading.station_id.in_(station_ids)).delete(synchronize_session=False)
     db.commit()
 
-    sim_state = db.query(SimulationState).filter(SimulationState.id == 1).first()
-    sim_state.is_running = False
-    sim_state.current_tick = 0
-    sim_state.seed = seed
-    sim_state.rainfall_mm_hr = 2.0
-    sim_state.dam_release_m3_s = 45.0
-    for t in db.query(Town).all():
-        t.risk_level = "low"
-    for s in db.query(Station).all():
+    baseline = _get_river_baseline(river_id)
+    sim_state = db.query(SimulationState).filter(SimulationState.river_id == river_id).first()
+    if sim_state:
+        sim_state.is_running = False
+        sim_state.current_tick = 0
+        sim_state.seed = seed
+        sim_state.rainfall_mm_hr = baseline["rain"]
+        sim_state.dam_release_m3_s = baseline["dam"]
+
+    for t in db.query(Town).filter(Town.river_id == river_id).all():
+        t.risk_level = "normal"
+        t.risk_reason = "Baseline monitoring normal."
+    for s in stations:
         s.status = "normal"
     db.commit()
 

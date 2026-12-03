@@ -3,6 +3,7 @@ import hashlib
 import hmac
 import json
 import os
+import secrets
 import time
 from typing import Iterable, Optional
 from fastapi import Depends, HTTPException, Request, status
@@ -11,8 +12,9 @@ from sqlalchemy.orm import Session
 from .database import get_db
 from .models import UserAccount
 
-# Secret signing key from environment (falls back to deterministic dev secret for local prototype)
-_AUTH_SECRET = os.getenv("RIVERGUARD_AUTH_SECRET", "riverguard-local-prototype-hmac-key-v1").encode("utf-8")
+# Signing key from environment; generates a random per-process key if unset (no hardcoded secret)
+_env_secret = os.getenv("RIVERGUARD_AUTH_SECRET", "").strip()
+_AUTH_SECRET: bytes = _env_secret.encode("utf-8") if _env_secret else secrets.token_bytes(32)
 
 VALID_ROLES = {"public_viewer", "satellite_team", "monitoring_officer", "admin"}
 

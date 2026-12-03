@@ -9,6 +9,16 @@ from ..ml_engine import ml_engine
 router = APIRouter(tags=["Health"])
 
 
+@router.get("/")
+def root_info():
+    return {
+        "service": "RiverGuard AI API",
+        "status": "ok",
+        "health": "/api/health",
+        "docs": "/docs",
+    }
+
+
 @router.get("/api/health")
 def health_check(db: Session = Depends(get_db)):
     db.execute(text("SELECT 1"))

@@ -106,8 +106,11 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-cors_origins_env = os.getenv("CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173")
-origins = [o.strip() for o in cors_origins_env.split(",") if o.strip()]
+cors_origins_env = os.getenv(
+    "CORS_ORIGINS",
+    "https://madhav-koyya.github.io,http://localhost:5173,http://127.0.0.1:5173",
+)
+origins = [o.strip().rstrip("/") for o in cors_origins_env.split(",") if o.strip()]
 
 app.add_middleware(
     CORSMiddleware,

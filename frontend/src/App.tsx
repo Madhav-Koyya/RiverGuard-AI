@@ -73,20 +73,17 @@ export function App() {
             backendConnected={backendConnected}
             activeAlertCount={activeAlertCount}
           />
-          {!IS_API_CONFIGURED && (
-            <div className="border-b border-amber-500/30 bg-amber-950/35 px-4 py-2 text-center text-xs text-amber-200">
-              Static Frontend Deployment (GitHub Pages): FastAPI backend is not attached. Live sensor simulation,
-              ML anomaly/risk models, database persistence, CSV uploads, PDF reports, and server-side RBAC
-              require hosting the backend and setting <code className="font-mono text-amber-100">VITE_API_BASE_URL</code>.
-            </div>
-          )}
           <main className="flex-1">
             <Routes>
-              <Route path="/" element={<LandingPage />} />
+              <Route
+                path="/"
+                element={<DashboardPage onDataRefresh={checkStatus} />}
+              />
               <Route
                 path="/dashboard"
                 element={<DashboardPage onDataRefresh={checkStatus} />}
               />
+              <Route path="/overview" element={<LandingPage />} />
               <Route path="/downstream" element={<DownstreamAIPage />} />
               <Route
                 path="/authority"

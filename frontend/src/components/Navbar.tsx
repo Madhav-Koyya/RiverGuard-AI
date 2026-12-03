@@ -26,8 +26,8 @@ export function Navbar({
   const location = useLocation();
 
   const navItems = [
-    { path: '/', label: 'Overview', icon: Waves },
-    { path: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
+    { path: '/', label: 'Dashboard', icon: LayoutDashboard },
+    { path: '/overview', label: 'Overview', icon: Waves },
     { path: '/downstream', label: 'Downstream AI', icon: BrainCircuit },
     { path: '/authority', label: 'Authority', icon: ShieldAlert },
   ];
@@ -52,7 +52,10 @@ export function Navbar({
         <nav className="flex items-center gap-1 rounded-lg bg-slate-900/70 p-1 border border-slate-800/80">
           {navItems.map((item) => {
             const Icon = item.icon;
-            const active = location.pathname === item.path;
+            const active =
+              item.path === '/'
+                ? location.pathname === '/' || location.pathname === '/dashboard'
+                : location.pathname === item.path;
             return (
               <Link
                 key={item.path}

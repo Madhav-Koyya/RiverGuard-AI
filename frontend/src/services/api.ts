@@ -29,9 +29,7 @@ export function setAuthToken(token: string | null) {
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
   if (!API_BASE_URL) {
-    throw new Error(
-      'FastAPI backend is not configured for this static GitHub Pages deployment. Set VITE_API_BASE_URL or run the backend locally.'
-    );
+    throw new Error('Backend API unavailable (VITE_API_BASE_URL not configured).');
   }
   const res = await fetch(`${API_BASE_URL}${path}`, {
     ...options,

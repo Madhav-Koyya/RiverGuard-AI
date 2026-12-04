@@ -197,3 +197,15 @@ export interface LabUploadResponse {
   errors: string[];
   readings: SensorReading[];
 }
+
+export interface IndustrialFacility {
+  id: string;
+  name: string;
+  industry_type: string;
+  latitude: number;
+  longitude: number;
+  river_id: string;
+  approx_distance_km: number;
+  monitoring_status: 'Demo / Unverified';
+  is_demo: boolean;
+}

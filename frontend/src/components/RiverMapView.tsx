@@ -27,11 +27,13 @@ import {
 } from 'lucide-react';
 import type {
   DownstreamPredictionResponse,
+  IndustrialFacility,
   PollutionEvent,
   Station,
   Town,
 } from '../types';
 import type { RiverDefinition } from '../data/indianRivers';
+import { DEMO_INDUSTRIAL_FACILITIES } from '../data/demoFactories';
 
 export interface SelectedMapItem {
   type: 'station' | 'town';
@@ -41,6 +43,7 @@ export interface SelectedMapItem {
 interface RiverMapViewProps {
   stations: Station[];
   towns: Town[];
+  factories?: IndustrialFacility[];
   downstream?: DownstreamPredictionResponse | null;
   activeEvents?: PollutionEvent[];
   selectedRiver?: RiverDefinition | null;
@@ -64,12 +67,14 @@ const OSM_STREET_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
 function MapController({
   stations,
   towns,
+  factories,
   selectedRiver,
   isFullscreen,
   viewAction,
 }: {
   stations: Station[];
   towns: Town[];
+  factories: IndustrialFacility[];
   selectedRiver?: RiverDefinition | null;
   isFullscreen: boolean;
   viewAction: { type: 'reset' | 'fit' | 'zoomIn' | 'zoomOut'; nonce: number } | null;
@@ -120,6 +125,7 @@ function MapController({
         const points: [number, number][] = [
           ...stations.map((s) => [s.latitude, s.longitude] as [number, number]),
           ...towns.map((t) => [t.intake_latitude, t.intake_longitude] as [number, number]),
+          ...factories.map((f) => [f.latitude, f.longitude] as [number, number]),
         ];
         if (points.length > 0) {
           const bounds = L.latLngBounds(points);
@@ -127,7 +133,7 @@ function MapController({
         }
       }
     }
-  }, [viewAction, map, stations, towns, selectedRiver]);
+  }, [viewAction, map, stations, towns, factories, selectedRiver]);
 
   return null;
 }
@@ -225,9 +231,26 @@ function createFlowArrowIcon(angleDeg: number, isAffected: boolean) {
   });
 }
 
+function createFactoryMarkerIcon(isSelected: boolean) {
+  const stroke = isSelected ? '#22d3ee' : '#f3e8ff';
+  const strokeWidth = isSelected ? 2.4 : 1.7;
+  return L.divIcon({
+    className: 'rg-factory-marker',
+    iconSize: [26, 26],
+    iconAnchor: [13, 13],
+    html: `<div style="width:26px;height:26px;display:flex;align-items:center;justify-content:center;filter:drop-shadow(0 2px 6px rgba(0,0,0,0.8));">
+      <svg width="26" height="26" viewBox="0 0 26 26" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <polygon points="13,1.5 23,7.2 23,18.8 13,24.5 3,18.8 3,7.2" fill="#7c3aed" stroke="${stroke}" stroke-width="${strokeWidth}"/>
+        <path d="M7.5 18.5V12.5L11 14.5V12.5L14.5 14.5V10.5H18.5V18.5H7.5ZM8.8 9.8H10.5V11.8H8.8V9.8ZM15.7 7.8H17.4V9.8H15.7V7.8Z" fill="#ffffff"/>
+      </svg>
+    </div>`,
+  });
+}
+
 export function RiverMapView({
   stations,
   towns,
+  factories = DEMO_INDUSTRIAL_FACILITIES,
   downstream,
   activeEvents = [],
   selectedRiver,
@@ -247,7 +270,9 @@ export function RiverMapView({
   const [showStations, setShowStations] = useState(true);
   const [showIncidents, setShowIncidents] = useState(true);
   const [showTowns, setShowTowns] = useState(true);
+  const [showFactories, setShowFactories] = useState(true);
   const [showFlowArrows, setShowFlowArrows] = useState(false);
+  const [selectedFactoryId, setSelectedFactoryId] = useState<string | null>(null);
   const [viewAction, setViewAction] = useState<{
     type: 'reset' | 'fit' | 'zoomIn' | 'zoomOut';
     nonce: number;
@@ -290,6 +315,15 @@ export function RiverMapView({
     const targetRiverId = selectedRiver?.id || 'demo-aurelia';
     return stations.filter((s) => (s.river_id || 'demo-aurelia') === targetRiverId);
   }, [stations, selectedRiver]);
+
+  const riverFilteredFactories = useMemo(() => {
+    const targetRiverId = selectedRiver?.id || 'demo-aurelia';
+    return factories.filter(
+      (f) =>
+        (f.river_id || 'demo-aurelia') === targetRiverId &&
+        isValidCoordinate(f.latitude, f.longitude)
+    );
+  }, [factories, selectedRiver]);
 
   const locatedStations = useMemo(
     () => riverFilteredStations.filter((s) => isValidCoordinate(s.latitude, s.longitude)),
@@ -420,6 +454,18 @@ export function RiverMapView({
             </button>
             <button
               type="button"
+              onClick={() => setShowFactories((v) => !v)}
+              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 font-medium transition ${
+                showFactories
+                  ? 'border-violet-500/40 bg-violet-500/15 text-violet-200'
+                  : 'border-slate-700 bg-slate-800/60 text-slate-400'
+              }`}
+            >
+              {showFactories ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+              Facilities
+            </button>
+            <button
+              type="button"
               onClick={() => setShowFlowArrows((v) => !v)}
               className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 font-medium transition ${
                 showFlowArrows
@@ -525,6 +571,7 @@ export function RiverMapView({
           <MapController
             stations={stations}
             towns={towns}
+            factories={riverFilteredFactories}
             selectedRiver={selectedRiver}
             isFullscreen={isFullscreen}
             viewAction={viewAction}
@@ -758,6 +805,64 @@ export function RiverMapView({
                   </Marker>
                 );
               })}
+
+          {/* Nearby Industrial Facilities (Illustrative Demo Context Only) */}
+          {showFactories &&
+            riverFilteredFactories.map((fac) => {
+              const isSelected = selectedFactoryId === fac.id;
+              return (
+                <Marker
+                  key={fac.id}
+                  position={[fac.latitude, fac.longitude]}
+                  zIndexOffset={180}
+                  icon={createFactoryMarkerIcon(isSelected)}
+                  eventHandlers={{
+                    click: () => setSelectedFactoryId(fac.id),
+                  }}
+                >
+                  <Tooltip direction="top" offset={[0, -12]}>
+                    <span className="text-xs font-semibold text-violet-200">
+                      {fac.name} · {fac.industry_type}
+                    </span>
+                  </Tooltip>
+                  <Popup>
+                    <div className="min-w-[235px] space-y-1.5 text-xs">
+                      <div className="inline-block rounded bg-violet-500/20 border border-violet-400/40 px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase text-violet-200">
+                        DEMO / SIMULATED · Industrial Facility
+                      </div>
+                      <div className="font-bold text-white">{fac.name}</div>
+                      <div className="space-y-1 pt-1 border-t border-slate-700 text-[11px] text-slate-300">
+                        <div>
+                          Industry Type:{' '}
+                          <span className="font-semibold text-violet-200">
+                            {fac.industry_type}
+                          </span>
+                        </div>
+                        <div>
+                          Approx. Distance from River:{' '}
+                          <span className="font-semibold text-white">
+                            ~{fac.approx_distance_km.toFixed(1)} km
+                          </span>
+                        </div>
+                        <div>
+                          Monitoring Status:{' '}
+                          <span className="font-semibold text-amber-300">
+                            {fac.monitoring_status}
+                          </span>
+                        </div>
+                        <div className="text-[10px] text-slate-400">
+                          Demo Coordinates: {fac.latitude.toFixed(4)}, {fac.longitude.toFixed(4)}
+                        </div>
+                      </div>
+                      <div className="pt-1 border-t border-slate-800 text-[10px] text-slate-400 leading-relaxed">
+                        Illustrative proximity context only — does not verify discharge or attribute
+                        contamination.
+                      </div>
+                    </div>
+                  </Popup>
+                </Marker>
+              );
+            })}
         </MapContainer>
       </div>
 
@@ -800,6 +905,13 @@ export function RiverMapView({
           </span>
           <span className="flex items-center gap-1.5">
             <span className="h-3 w-3 rounded-sm bg-orange-500 border border-white" /> Town at Risk
+          </span>
+          <span className="flex items-center gap-1.5">
+            <svg width="13" height="13" viewBox="0 0 26 26" fill="none" aria-hidden="true">
+              <polygon points="13,1.5 23,7.2 23,18.8 13,24.5 3,18.8 3,7.2" fill="#7c3aed" stroke="#f3e8ff" strokeWidth="1.8" />
+              <path d="M7.5 18.5V12.5L11 14.5V12.5L14.5 14.5V10.5H18.5V18.5H7.5Z" fill="#ffffff" />
+            </svg>
+            Industrial Facilities
           </span>
         </div>
         <span className="font-mono text-[10px] text-cyan-300">
